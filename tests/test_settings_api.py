@@ -47,8 +47,8 @@ def test_allowlist_metadata_and_masking(host):
     for entry in manifest["settings"]:
         for field in ("label", "type", "minimum", "maximum", "options"):
             assert settings.SETTINGS[entry["key"]][field] == entry.get(field)
-    # 11 manifest settings (7 + the 4 difficulty-tier pickers) + loop_enabled + the 25 page-owned.
-    assert len(settings.SETTINGS) == 37
+    # 12 manifest settings (8 + the 4 difficulty-tier pickers) + loop_enabled + the 25 page-owned.
+    assert len(settings.SETTINGS) == 38
     live["webhook_secret"] = "never-echo-this"
     settings.capture_boot_settings(live)
     live["npm_token"] = "nor-this"
@@ -144,7 +144,9 @@ async def test_every_live_knob_never_pending(host):
     assert settings.settings_snapshot()["pending_restart"] == []
 
 
-@pytest.mark.parametrize("key,default,minimum", [("archive_after_days", 7, 1), ("archive_keep_done", 100, 0)])
+@pytest.mark.parametrize(
+    "key,default,minimum", [("archive_after_days", 7, 1), ("archive_keep_done", 100, 0), ("purge_after_days", 0, 0)]
+)
 async def test_archive_settings_are_live_and_validate_bounds(host, key, default, minimum):
     live, writes, _ = host
     entry = settings.settings_snapshot()["settings"][key]

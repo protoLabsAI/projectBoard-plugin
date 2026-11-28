@@ -226,6 +226,9 @@ class BoardLoop(DriveMixin, ReconcileMixin, PreflightMixin, PromptMixin):
         self._park_noted: dict[str, str] = {}
         # Count cap after the age pass (#793); 0 keeps age-only archival.
         self.archive_keep_done = _knob_int(self.cfg, "archive_keep_done", store_mod.ARCHIVE_KEEP_DONE_DEFAULT, floor=0)
+        # Purge window: archived cards closed longer than this many days leave the
+        # store for good (a cold copy goes to .beads/archive.jsonl first). 0 keeps them.
+        self.purge_after_days = _knob_int(self.cfg, "purge_after_days", store_mod.PURGE_AFTER_DAYS_DEFAULT, floor=0)
         # #585: host-reported silence gets a separate, durable same-tier retry budget.
         self.provider_stall_idle_s = max(0.0, float(self.cfg.get("provider_stall_idle_s", 600)))
         self.provider_stall_max = max(0, int(self.cfg.get("provider_stall_max", 2)))

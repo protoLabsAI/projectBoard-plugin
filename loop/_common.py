@@ -1357,6 +1357,7 @@ LIVE_KNOBS = (
     "merged_verify_max",
     "archive_after_days",
     "archive_keep_done",
+    "purge_after_days",
 )
 LIVE_KNOB_FLOORS = {
     "max_concurrent": 1,
@@ -1365,6 +1366,7 @@ LIVE_KNOB_FLOORS = {
     "merged_verify_max": 0,
     "archive_after_days": 1,
     "archive_keep_done": 0,
+    "purge_after_days": 0,
 }
 # Knobs that are booleans (coerced by _knob_bool) or strings (stripped); everything
 # else in LIVE_KNOBS uses integer coercion with a floor in LIVE_KNOB_FLOORS.

@@ -852,3 +852,104 @@ def test_gh_merge_hold_marker_round_trip_through_real_br(board):
         cleared = restarted.record_gh_merge_hold(fid, False)
         assert store_mod.LABEL_GH_MERGE_HOLD not in cleared["labels"]
         assert cleared["merge_hold"] is True
+
+
+def _br_supports_purge() -> bool:
+    import subprocess
+
+    out = subprocess.run([store_mod.BR, "--version"], capture_output=True, text=True).stdout
+    return not out.split()[-1].startswith("0.1.") if out.split() else False
+
+
+def _close_archived(board, fid):
+    board._run("close", fid)
+    board._run("update", fid, "--add-label", store_mod.LABEL_ARCHIVED)
+
+
+@requires_br
+@pytest.mark.br_shape
+def test_purge_archived_deletes_for_real_keeps_a_cold_copy_and_live_blockers(board, tmp_path):
+    """The purge through REAL `br delete --hard`: the old archived card leaves the store
+    (and the JSONL), its full record lands in archive.jsonl first, an archived card that
+    an open card still depends on is kept, and a closed card that is not archived is
+    never touched."""
+    import json
+    import time
+
+    blocker = board.create_feature("Archived blocker", spec="s")["id"]
+    dependent = board.create_feature("Open dependent", spec="s")["id"]
+    board.add_dependency(dependent, blocker)
+    gone = board.create_feature("Archived and old", spec="s")["id"]
+    unarchived = board.create_feature("Closed, not archived", spec="s")["id"]
+    _close_archived(board, blocker)
+    _close_archived(board, gone)
+    board._run("close", unarchived)
+
+    later = time.time() + 10 * 86400  # every card is 10 days closed
+    assert board.purge_archived(0, now=later) == []  # 0 = off
+    if not _br_supports_purge():
+        # br 0.1.x: its dry run is text, so the dependency check can't run — purge nothing.
+        assert board.purge_archived(7, now=later) == []
+        assert gone in {f["id"] for f in board.list_features(include_archived=True)}
+        return
+    assert board.purge_archived(30, now=later) == []  # inside the window
+
+    assert board.purge_archived(7, now=later) == [gone]
+    left = {f["id"] for f in board.list_features(include_archived=True)}
+    assert gone not in left
+    assert {blocker, dependent, unarchived} <= left
+    assert gone not in (tmp_path / ".beads" / "issues.jsonl").read_text()
+
+    cold = [json.loads(line) for line in (tmp_path / ".beads" / "archive.jsonl").read_text().splitlines()]
+    assert [c["issue"]["id"] for c in cold] == [gone]
+    assert cold[0]["issue"]["title"] == "Archived and old" and cold[0]["purged_at"]
+
+    # A card with an idempotency key is never purged: create-or-get still finds it.
+    keyed = board.create_feature("Keyed", spec="s", idempotency_key="retry-me")["id"]
+    _close_archived(board, keyed)
+    assert keyed not in board.purge_archived(7, now=time.time() + 10 * 86400)
+    assert board.create_feature("Keyed", spec="s", idempotency_key="retry-me")["id"] == keyed
+
+    # Once the dependent itself is done and archived, the blocker can go too.
+    _close_archived(board, dependent)
+    assert sorted(board.purge_archived(7, now=later)) == sorted([blocker, dependent])
+
+
+@requires_br
+@pytest.mark.br_shape
+def test_purge_archived_caps_each_pass_oldest_first(board, tmp_path):
+    import time
+
+    ids = []
+    for i in range(3):
+        fid = board.create_feature(f"Old {i}", spec="s")["id"]
+        _close_archived(board, fid)
+        ids.append(fid)
+        time.sleep(0.05)  # distinct closed_at (microsecond stamps), so oldest-first is observable
+    later = time.time() + 10 * 86400
+    if not _br_supports_purge():
+        pytest.skip("br 0.1.x has no JSON dry run; the purge is a no-op there (covered above)")
+    assert board.purge_archived(7, now=later, max_batch=2) == ids[:2]
+    assert board.purge_archived(7, now=later, max_batch=2) == ids[2:]
+
+
+@requires_br
+@pytest.mark.br_shape
+def test_purge_rollback_only_cuts_the_cold_copy_while_every_card_is_still_there(board, tmp_path):
+    """The failed-delete rollback reads the real store: with the card still present the
+    pass's copy is cut back off; once the card is really gone, its copy stays."""
+    fid = board.create_feature("Rollback probe", spec="s")["id"]
+    _close_archived(board, fid)
+    cold = tmp_path / ".beads" / "archive.jsonl"
+    cold.write_text("earlier\n")
+    start = cold.stat().st_size
+    with cold.open("a") as fh:
+        fh.write('{"issue": {"id": "%s"}}\n' % fid)
+    board._rollback_cold_copy_if_all_present(str(cold), start, [fid])
+    assert cold.read_text() == "earlier\n"
+
+    with cold.open("a") as fh:
+        fh.write('{"issue": {"id": "%s"}}\n' % fid)
+    board._run("delete", fid, "--hard", "--force", "--reason", "probe")
+    board._rollback_cold_copy_if_all_present(str(cold), start, [fid])
+    assert fid in cold.read_text()

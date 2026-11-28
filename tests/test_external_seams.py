@@ -242,6 +242,9 @@ STORE_SEAMS: dict[str, str] = {
     "_show_by_id": "REAL",  # #401: live_cards' detail reads, real `br` (test_work_snapshot_review_401.py)
     "add_dependency": "REAL",
     "archive_stale": "REAL",  # #793: age + count cap through real `br` (tests/test_store.py)
+    "purge_archived": "REAL",  # cold copy + hard delete + dependency guard, real `br` (tests/test_integration.py)
+    "_rollback_cold_copy_if_all_present": "REAL",  # the purge's guarded rollback reads real `br` (tests/test_integration.py)
+    "_delete_ids": "REAL",  # purge_archived's `br delete --hard`, dry run and real, real `br` (tests/test_integration.py)
     "attach_pr": "REAL",  # #402: every shape through real `br` in tests/test_attach_pr_402.py
     "block_from_review": "REAL",  # #401 review: real `br` in tests/test_work_snapshot_review_401.py
     "bounce_ci_fail": "UNCOVERED",
