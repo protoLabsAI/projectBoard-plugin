@@ -439,6 +439,17 @@ ARCHIVE_AFTER_DAYS_DEFAULT = 7.0
 # the newest N terminal cards live. This is the default the loop will pass; the store
 # method's own default stays 0 (no cap), so a caller that does not ask gets age-only.
 ARCHIVE_KEEP_DONE_DEFAULT = 100
+# The purge: archival only adds a label, so the store kept every card it ever
+# closed, and every `br` read and write paid for all of them (a 25 MB issues.jsonl of
+# which 99% was archived cards, re-read ~once a second). `purge_archived` removes cards
+# that are archived AND closed longer than `purge_after_days` from the store for good,
+# after appending each one's full `br show` record to a cold `archive.jsonl` beside the
+# beads db. 0 (the default) keeps everything. A card another live card depends on is
+# never purged. At most PURGE_BATCH_MAX cards per sweep keeps one pass bounded.
+PURGE_AFTER_DAYS_DEFAULT = 0
+PURGE_BATCH_MAX = 500
+PURGE_COLD_FILE = "archive.jsonl"
+_PURGE_UNSUPPORTED_LOGGED = False  # one warning per process on a br without a JSON dry run
 # A feature others build *on*: dependents gate on its MERGE, never its review (vs a
 # non-foundation blocker, which can release dependents at in_review under dep_gate:
 # review). Inert under the default dep_gate: merge (then every blocker gates on merge).
@@ -5190,6 +5201,135 @@ class BeadsBoard:
             except BoardError:
                 log.warning("[project_board] archive pass: labeling %s failed (skipped this sweep)", fid)
         return archived
+
+    # ── purge: remove long-archived cards from the store, keep a cold copy ──
+    def _cold_archive_path(self) -> str:
+        """``archive.jsonl`` beside the beads db: next to an explicit ``db``, else in the
+        repo's own ``.beads/`` (where cwd-discovery pins ``br``, see _ensure_workspace)."""
+        beads_dir = os.path.dirname(os.path.abspath(self.db)) if self.db else os.path.join(self.repo or ".", ".beads")
+        return os.path.join(beads_dir, PURGE_COLD_FILE)
+
+    def _delete_ids(self, ids: list[str], *, reason: str, dry_run: bool) -> dict:
+        """One ``br delete --hard`` over ``ids`` (via ``--from-file``, so no argv limit).
+        Never ``--force``/``--cascade``: with a dependent outside the set, ``br`` refuses
+        the whole batch and answers with a preview naming ``blocked_dependents``."""
+        import tempfile
+
+        fd, path = tempfile.mkstemp(prefix="board-purge-", suffix=".txt")
+        try:
+            with os.fdopen(fd, "w") as fh:
+                fh.write("\n".join(ids) + "\n")
+            args = ["delete", "--hard", "--from-file", path, "--reason", reason]
+            if dry_run:
+                args.append("--dry-run")
+            result = self._run(*args, want_json=True)
+        finally:
+            with contextlib.suppress(OSError):
+                os.unlink(path)
+        return result if isinstance(result, dict) else {}
+
+    def purge_archived(
+        self,
+        purge_after_days: float = PURGE_AFTER_DAYS_DEFAULT,
+        now: float | None = None,
+        *,
+        max_batch: int = PURGE_BATCH_MAX,
+    ) -> list[str]:
+        """Delete from the store every terminal card labeled ``archived`` whose
+        ``closed_at`` is older than ``purge_after_days``, oldest first, at most
+        ``max_batch`` per call; returns the ids purged. ``purge_after_days <= 0`` is off.
+
+        Before anything is deleted, each card's full ``br show`` record (comments and
+        dependencies included) is appended as one JSON line to the cold archive
+        (``_cold_archive_path``). That file is the only record left afterwards:
+        ``include_archived`` no longer returns a purged card, so history-spanning reads
+        (board_retro) cover the purge window, not all time.
+
+        A card that a card outside the purge set depends on is kept, so no live card is
+        left pointing at a missing blocker. Fails closed: if the dependency check, the
+        cold write, or the delete itself does not come back clean, nothing (more) is
+        deleted this pass and the next sweep tries again."""
+        if not purge_after_days or purge_after_days <= 0:
+            return []
+        cutoff = (time.time() if now is None else now) - float(purge_after_days) * 86400.0
+        type_args: list[str] = []
+        for itype in PULLABLE_ISSUE_TYPES:
+            type_args += ["--type", itype]
+        rows = self._run("list", *type_args, "--status", "closed", "--limit", "0", want_json=True) or []
+        if not isinstance(rows, list):
+            raise BoardError("`br list` returned an invalid listing for the purge pass")
+        aged: list[tuple[float, str]] = []
+        for r in rows:
+            if not isinstance(r, dict) or not r.get("id") or LABEL_ARCHIVED not in (r.get("labels") or []):
+                continue
+            if self.board_state(r) not in _TERMINAL_STATES:
+                continue
+            ts = _parse_closed_at(r.get("closed_at"))
+            if ts is not None and ts <= cutoff:
+                aged.append((ts, r["id"]))
+        aged.sort()
+        ids = [fid for _ts, fid in aged[: max(0, int(max_batch))]]
+        if not ids:
+            return []
+        reason = f"purged: archived and closed over {purge_after_days:g} days"
+        # Drop every candidate a card outside the set still depends on. br 0.1.x prints
+        # its dry run as text, so the dependency check can't be read: purge nothing there.
+        try:
+            preview = self._delete_ids(ids, reason=reason, dry_run=True)
+        except BoardError as exc:
+            if "non-JSON" not in str(exc):
+                raise
+            global _PURGE_UNSUPPORTED_LOGGED
+            if not _PURGE_UNSUPPORTED_LOGGED:
+                _PURGE_UNSUPPORTED_LOGGED = True
+                log.warning(
+                    "[project_board] purge_after_days is set but this br prints `delete --dry-run` "
+                    "as text (br 0.1.x), so the dependency check can't run; nothing is purged. "
+                    "Upgrade br to %s.",
+                    br_fetch.BR_VERSION,
+                )
+            return []
+        blocked = [str(x) for x in preview.get("blocked_dependents") or [] if x]
+        if blocked:
+            keep: set[str] = set()
+            for start in range(0, len(blocked), _SHOW_BATCH):
+                batch = self._run("show", *blocked[start : start + _SHOW_BATCH], want_json=True) or []
+                for dep_row in batch if isinstance(batch, list) else [batch]:
+                    if not isinstance(dep_row, dict):
+                        continue
+                    for dep in dep_row.get("dependencies") or []:
+                        if isinstance(dep, dict) and dep.get("id"):
+                            keep.add(str(dep["id"]))
+            ids = [fid for fid in ids if fid not in keep]
+            if not ids:
+                return []
+            again = self._delete_ids(ids, reason=reason, dry_run=True)
+            if again.get("blocked_dependents"):
+                log.warning(
+                    "[project_board] purge pass: %d card(s) still have live dependents after the "
+                    "dependency check; purging nothing this sweep",
+                    len(again.get("blocked_dependents") or []),
+                )
+                return []
+        # Cold copy first: a card is deleted only once its full record is on disk.
+        records: list[dict] = []
+        for start in range(0, len(ids), _SHOW_BATCH):
+            batch = self._run("show", *ids[start : start + _SHOW_BATCH], want_json=True) or []
+            records.extend(r for r in (batch if isinstance(batch, list) else [batch]) if isinstance(r, dict))
+        by_id = {r.get("id"): r for r in records}
+        ids = [fid for fid in ids if fid in by_id]  # never delete a card we could not copy
+        if not ids:
+            return []
+        stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        with open(self._cold_archive_path(), "a", encoding="utf-8") as fh:
+            for fid in ids:
+                fh.write(json.dumps({"purged_at": stamp, "issue": by_id[fid]}, ensure_ascii=False) + "\n")
+        result = self._delete_ids(ids, reason=reason, dry_run=False)
+        gone = {str(x) for x in result.get("deleted") or [] if x}
+        deleted = [fid for fid in ids if fid in gone]  # oldest first, as selected (br reorders)
+        if not deleted:
+            log.warning("[project_board] purge pass: `br delete` removed nothing (%s)", sorted(result)[:5])
+        return deleted
 
     def _work_location_hold_reason(self, fid: str, reason: str, feature: dict) -> str:
         try:

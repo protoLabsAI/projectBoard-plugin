@@ -477,3 +477,13 @@ Default: 7; whole days from 1 to 3650. Applies live on the next health sweep.
 Default: 100; whole numbers from 0 to 100000. Applies live on the next health sweep,
 after age-based archiving; 0 disables only the count cap. Archived cards remain
 available with `include_archived`.
+
+### Days before archived cards are deleted (`purge_after_days`)
+
+| Label | Help |
+|---|---|
+| Days before archived cards are deleted | Set this when the board gets slow from old cards; archived cards closed longer ago are removed on the next health sweep after a copy is saved to archive.jsonl, or use 0 to keep every card. |
+
+Default: 0 (never delete); whole days from 0 to 3650. Applies live on the next health
+sweep, at most 500 cards per sweep. Purged cards are gone from the board and from
+`include_archived`; their full records stay in `.beads/archive.jsonl`.

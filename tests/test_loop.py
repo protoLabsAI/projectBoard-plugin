@@ -12409,3 +12409,12 @@ async def test_dispatch_capture_finishes_before_goal_retry_and_hold(monkeypatch)
     )
     assert verified == [1, 2]
     assert "flag_blocked" in store.names()
+
+
+def test_purge_after_days_defaults_off_floors_at_zero_and_reloads_live():
+    assert BoardLoop({}).purge_after_days == 0
+    assert BoardLoop({"purge_after_days": -3}).purge_after_days == 0
+    loop = BoardLoop({"purge_after_days": 7})
+    assert loop.purge_after_days == 7
+    assert loop.reload({"purge_after_days": 2}) == {"purge_after_days": (7, 2)}
+    assert loop.purge_after_days == 2

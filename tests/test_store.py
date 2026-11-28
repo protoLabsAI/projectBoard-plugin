@@ -5568,3 +5568,18 @@ def test_list_features_carries_comments_only_for_blocked_rows(make_board):
     # The unblocked row was not given a comment thread it does not need.
     assert beads[1].get("comments") is None
     assert beads[0].get("comments") is not None
+
+
+def test_purge_archived_is_off_at_zero_and_never_touches_br(make_board):
+    br = Br({"list": [{"id": "bd-x", "status": "closed", "labels": ["archived"], "closed_at": "2026-01-01T00:00:00Z"}]})
+    assert make_board(br).purge_archived(0, now=_NOW) == []
+    assert br.calls == []
+
+
+def test_purge_archived_never_deletes_a_card_it_could_not_copy(make_board, tmp_path):
+    """`br show` came back without the card: no cold record, so no delete."""
+    beads = [{"id": "bd-x", "status": "closed", "labels": ["archived"], "closed_at": "2026-01-01T00:00:00Z"}]
+    br = Br({"list": beads, "delete": {"preview": True, "would_delete": ["bd-x"]}, "show": []})
+    b = make_board(br, repo=str(tmp_path))
+    assert b.purge_archived(7, now=_NOW) == []
+    assert all("--dry-run" in a for a in br.cmds("delete"))
