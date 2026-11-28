@@ -356,7 +356,7 @@ settings:
   - { key: archive_keep_done, label: "Maximum finished cards to keep", type: number, minimum: 0, maximum: 100000, group: "Project Board", tab: maintenance,
       description: "Lower this when Done is too long to read; keep this many newest finished cards after age-based archiving, or use 0 to turn off the count limit." }
   - { key: purge_after_days, label: "Days before archived cards are deleted", type: number, minimum: 0, maximum: 3650, group: "Project Board", tab: maintenance,
-      description: "Set this when the board gets slow from old cards; archived cards closed longer ago are removed on the next health sweep after a copy is saved to archive.jsonl, or use 0 to keep every card." }
+      description: "Set this when old cards slow the board; archived cards closed longer ago are deleted on the next sweep after a copy is saved, or use 0 to keep every card." }
   - { key: br_autofetch, label: "Download the board tool automatically", type: bool, group: "Project Board", tab: maintenance,
       description: "Download and verify the board's card database tool (br) from github.com when it is missing, or turn it off to install br yourself." }
   - { key: base_refresh, label: "Update project checkouts automatically", type: bool, group: "Project Board", tab: maintenance, restart: true,
