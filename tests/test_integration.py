@@ -904,6 +904,12 @@ def test_purge_archived_deletes_for_real_keeps_a_cold_copy_and_live_blockers(boa
     assert [c["issue"]["id"] for c in cold] == [gone]
     assert cold[0]["issue"]["title"] == "Archived and old" and cold[0]["purged_at"]
 
+    # A card with an idempotency key is never purged: create-or-get still finds it.
+    keyed = board.create_feature("Keyed", spec="s", idempotency_key="retry-me")["id"]
+    _close_archived(board, keyed)
+    assert keyed not in board.purge_archived(7, now=time.time() + 10 * 86400)
+    assert board.create_feature("Keyed", spec="s", idempotency_key="retry-me")["id"] == keyed
+
     # Once the dependent itself is done and archived, the blocker can go too.
     _close_archived(board, dependent)
     assert sorted(board.purge_archived(7, now=later)) == sorted([blocker, dependent])

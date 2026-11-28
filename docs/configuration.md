@@ -14,7 +14,7 @@ list — so an undocumented knob cannot be added quietly.
 
 **`· YAML only`** marks a key the Settings UI cannot edit: it is absent from
 `protoagent.plugin.yaml`'s schema, so `POST /api/settings` refuses it and the console
-never renders it. **41 of 99 keys are in this state, including `coders` and `projects`** —
+never renders it. **41 of 100 keys are in this state, including `coders` and `projects`** —
 the two you must set for a multi-repo board. Edit
 `~/.protoagent/<instance>/config/langgraph-config.yaml` directly, then restart.
 
@@ -604,7 +604,8 @@ pass, cards that are labeled `archived` and closed more than this many days ago 
 removed from the store (`br delete --hard`), oldest first, at most 500 per sweep. Each
 card's full `br show` record is appended to `archive.jsonl` beside the beads db first,
 and that file is the only record left: `include_archived` and the board retro no longer
-see a purged card. A card that a card still on the board depends on is kept. `0` (the
+see a purged card. A card that a card still on the board depends on is kept, and so is
+a card carrying an idempotency key (`idem:`), so create-or-get never mints a duplicate. `0` (the
 default) never deletes. Use it when a long closed history makes every `br` call slow:
 the store is re-read on nearly every board action, so its size is CPU on every tick.
 

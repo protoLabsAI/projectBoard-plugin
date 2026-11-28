@@ -5583,3 +5583,27 @@ def test_purge_archived_never_deletes_a_card_it_could_not_copy(make_board, tmp_p
     b = make_board(br, repo=str(tmp_path))
     assert b.purge_archived(7, now=_NOW) == []
     assert all("--dry-run" in a for a in br.cmds("delete"))
+
+
+def test_purge_archived_rolls_back_the_cold_copy_when_the_delete_fails(make_board, tmp_path):
+    """A failed delete leaves the cards in the store, so the next sweep retries them: the
+    copies this pass wrote are cut back off, or archive.jsonl would grow on every retry."""
+    (tmp_path / ".beads").mkdir()
+    cold = tmp_path / ".beads" / "archive.jsonl"
+    cold.write_text('{"earlier": true}\n')
+    beads = [{"id": "bd-x", "status": "closed", "labels": ["archived"], "closed_at": "2026-01-01T00:00:00Z"}]
+
+    def delete(args):
+        if "--dry-run" in args:
+            return {"preview": True, "would_delete": ["bd-x"], "blocked_dependents": []}
+        raise store.BoardError("br refused")
+
+    br = Br({"list": beads, "delete": delete, "show": [{"id": "bd-x", "title": "x"}]})
+    b = make_board(br, repo=str(tmp_path))
+    with pytest.raises(store.BoardError):
+        b.purge_archived(7, now=_NOW)
+    assert cold.read_text() == '{"earlier": true}\n'
+
+    br.returns["delete"] = lambda args: {"preview": True, "blocked_dependents": []} if "--dry-run" in args else {}
+    assert b.purge_archived(7, now=_NOW) == []
+    assert cold.read_text() == '{"earlier": true}\n'

@@ -449,6 +449,17 @@ ARCHIVE_KEEP_DONE_DEFAULT = 100
 PURGE_AFTER_DAYS_DEFAULT = 0
 PURGE_BATCH_MAX = 500
 PURGE_COLD_FILE = "archive.jsonl"
+
+
+def _truncate_quietly(path: str, size: int) -> None:
+    """Cut ``path`` back to ``size`` bytes, the purge's cold-copy rollback; never raises."""
+    try:
+        with open(path, "r+b") as fh:
+            fh.truncate(size)
+    except OSError:
+        log.warning("[project_board] purge pass: could not roll back %s to %d bytes", path, size)
+
+
 _PURGE_UNSUPPORTED_LOGGED = False  # one warning per process on a br without a JSON dry run
 # A feature others build *on*: dependents gate on its MERGE, never its review (vs a
 # non-foundation blocker, which can release dependents at in_review under dep_gate:
@@ -5260,7 +5271,12 @@ class BeadsBoard:
             raise BoardError("`br list` returned an invalid listing for the purge pass")
         aged: list[tuple[float, str]] = []
         for r in rows:
-            if not isinstance(r, dict) or not r.get("id") or LABEL_ARCHIVED not in (r.get("labels") or []):
+            labels = (r.get("labels") or []) if isinstance(r, dict) else []
+            if not isinstance(r, dict) or not r.get("id") or LABEL_ARCHIVED not in labels:
+                continue
+            # A card carrying an idempotency key stays: create-or-get finds an existing card
+            # by that label, so purging it would let a retried create mint a duplicate.
+            if any(str(lbl).startswith(LABEL_IDEM_PREFIX) for lbl in labels):
                 continue
             if self.board_state(r) not in _TERMINAL_STATES:
                 continue
@@ -5321,13 +5337,20 @@ class BeadsBoard:
         if not ids:
             return []
         stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        with open(self._cold_archive_path(), "a", encoding="utf-8") as fh:
+        cold = self._cold_archive_path()
+        with open(cold, "a", encoding="utf-8") as fh:
+            start = fh.tell()
             for fid in ids:
                 fh.write(json.dumps({"purged_at": stamp, "issue": by_id[fid]}, ensure_ascii=False) + "\n")
-        result = self._delete_ids(ids, reason=reason, dry_run=False)
+        try:
+            result = self._delete_ids(ids, reason=reason, dry_run=False)
+        except BaseException:
+            _truncate_quietly(cold, start)  # nothing was deleted: drop this pass's copies
+            raise
         gone = {str(x) for x in result.get("deleted") or [] if x}
         deleted = [fid for fid in ids if fid in gone]  # oldest first, as selected (br reorders)
         if not deleted:
+            _truncate_quietly(cold, start)  # so the next sweep's retry doesn't copy them twice
             log.warning("[project_board] purge pass: `br delete` removed nothing (%s)", sorted(result)[:5])
         return deleted
 
