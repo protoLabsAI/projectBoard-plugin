@@ -47,7 +47,7 @@ def test_allowlist_metadata_and_masking(host):
     for entry in manifest["settings"]:
         for field in ("label", "type", "minimum", "maximum", "options"):
             assert settings.SETTINGS[entry["key"]][field] == entry.get(field)
-    # 11 manifest settings (7 + the 4 difficulty-tier pickers) + loop_enabled + the 25 page-owned.
+    # 12 manifest settings (8 + the 4 difficulty-tier pickers) + loop_enabled + the 25 page-owned.
     assert len(settings.SETTINGS) == 38
     live["webhook_secret"] = "never-echo-this"
     settings.capture_boot_settings(live)

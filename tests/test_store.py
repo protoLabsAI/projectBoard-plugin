@@ -5602,8 +5602,32 @@ def test_purge_archived_rolls_back_the_cold_copy_when_the_delete_fails(make_boar
     b = make_board(br, repo=str(tmp_path))
     with pytest.raises(store.BoardError):
         b.purge_archived(7, now=_NOW)
-    assert cold.read_text() == '{"earlier": true}\n'
+    assert cold.read_text() == '{"earlier": true}\n'  # the card is still in the store
 
     br.returns["delete"] = lambda args: {"preview": True, "blocked_dependents": []} if "--dry-run" in args else {}
     assert b.purge_archived(7, now=_NOW) == []
     assert cold.read_text() == '{"earlier": true}\n'
+
+
+def test_purge_archived_keeps_the_cold_copy_when_a_failed_delete_may_have_landed(make_board, tmp_path):
+    """A delete that errors after it ran (a timeout, a garbled reply) may have removed the
+    card. If the store no longer has it, or can't be read, the cold copy is its only
+    record and stays."""
+    (tmp_path / ".beads").mkdir()
+    cold = tmp_path / ".beads" / "archive.jsonl"
+    card = {"id": "bd-x", "status": "closed", "labels": ["archived"], "closed_at": "2026-01-01T00:00:00Z"}
+    state = {"deleted": False}
+
+    def listing(args):
+        return [] if state["deleted"] else [card]
+
+    def delete(args):
+        if "--dry-run" in args:
+            return {"preview": True, "would_delete": ["bd-x"], "blocked_dependents": []}
+        state["deleted"] = True  # it landed...
+        raise store.BoardError("`br delete` returned non-JSON: ...")  # ...but the reply was lost
+
+    br = Br({"list": listing, "delete": delete, "show": [{"id": "bd-x", "title": "x"}]})
+    with pytest.raises(store.BoardError):
+        make_board(br, repo=str(tmp_path)).purge_archived(7, now=_NOW)
+    assert '"bd-x"' in cold.read_text()

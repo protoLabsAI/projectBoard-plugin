@@ -5345,14 +5345,36 @@ class BeadsBoard:
         try:
             result = self._delete_ids(ids, reason=reason, dry_run=False)
         except BaseException:
-            _truncate_quietly(cold, start)  # nothing was deleted: drop this pass's copies
+            # A timed-out or garbled delete may still have landed: cut this pass's copies
+            # back off only when the store proves every card is still there.
+            self._rollback_cold_copy_if_all_present(cold, start, ids)
             raise
         gone = {str(x) for x in result.get("deleted") or [] if x}
         deleted = [fid for fid in ids if fid in gone]  # oldest first, as selected (br reorders)
         if not deleted:
-            _truncate_quietly(cold, start)  # so the next sweep's retry doesn't copy them twice
-            log.warning("[project_board] purge pass: `br delete` removed nothing (%s)", sorted(result)[:5])
+            self._rollback_cold_copy_if_all_present(cold, start, ids)
+            log.warning("[project_board] purge pass: `br delete` reported no deletions (%s)", sorted(result)[:5])
         return deleted
+
+    def _rollback_cold_copy_if_all_present(self, cold: str, start: int, ids: list[str]) -> None:
+        """Undo this pass's cold copies, so a retried card is not copied twice, but ONLY
+        when a fresh read shows every one of ``ids`` still in the store. If the read fails
+        or any card is gone, the copies stay: a duplicate line is harmless, a lost record
+        is not."""
+        try:
+            rows = self._run("list", "--status", "closed", "--limit", "0", want_json=True) or []
+            present = {r.get("id") for r in rows if isinstance(r, dict)} if isinstance(rows, list) else set()
+        except Exception:  # noqa: BLE001 — unknown store state: keep the copies
+            log.warning("[project_board] purge pass: could not re-read the store; keeping the cold copies")
+            return
+        if all(fid in present for fid in ids):
+            _truncate_quietly(cold, start)
+        else:
+            log.warning(
+                "[project_board] purge pass: `br delete` failed but some cards are gone; "
+                "keeping their cold copies in %s",
+                cold,
+            )
 
     def _work_location_hold_reason(self, fid: str, reason: str, feature: dict) -> str:
         try:

@@ -931,3 +931,25 @@ def test_purge_archived_caps_each_pass_oldest_first(board, tmp_path):
         pytest.skip("br 0.1.x has no JSON dry run; the purge is a no-op there (covered above)")
     assert board.purge_archived(7, now=later, max_batch=2) == ids[:2]
     assert board.purge_archived(7, now=later, max_batch=2) == ids[2:]
+
+
+@requires_br
+@pytest.mark.br_shape
+def test_purge_rollback_only_cuts_the_cold_copy_while_every_card_is_still_there(board, tmp_path):
+    """The failed-delete rollback reads the real store: with the card still present the
+    pass's copy is cut back off; once the card is really gone, its copy stays."""
+    fid = board.create_feature("Rollback probe", spec="s")["id"]
+    _close_archived(board, fid)
+    cold = tmp_path / ".beads" / "archive.jsonl"
+    cold.write_text("earlier\n")
+    start = cold.stat().st_size
+    with cold.open("a") as fh:
+        fh.write('{"issue": {"id": "%s"}}\n' % fid)
+    board._rollback_cold_copy_if_all_present(str(cold), start, [fid])
+    assert cold.read_text() == "earlier\n"
+
+    with cold.open("a") as fh:
+        fh.write('{"issue": {"id": "%s"}}\n' % fid)
+    board._run("delete", fid, "--hard", "--force", "--reason", "probe")
+    board._rollback_cold_copy_if_all_present(str(cold), start, [fid])
+    assert fid in cold.read_text()
