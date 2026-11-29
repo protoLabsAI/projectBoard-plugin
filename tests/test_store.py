@@ -5617,3 +5617,11 @@ def test_compaction_plan_only_removes_feature_and_task_cards():
     rows = [_row("bd-f"), _row("bd-t", itype="task"), _row("bd-e", itype="epic"), _row("bd-b", itype="bug")]
     remove, _keep = BeadsBoard._compaction_plan(rows, cutoff=_NOW)
     assert remove == {"bd-f", "bd-t"}
+
+
+def test_export_conflict_copy_names_both_commands_and_the_paths():
+    hint = store._export_conflict_copy("/inst/.beads/project-board.db", 2)
+    assert "2 card(s)" in hint
+    assert "br sync --merge --db /inst/.beads/project-board.db" in hint
+    assert "br sync --flush-only --force --db /inst/.beads/project-board.db" in hint
+    assert "/inst/.beads/issues.jsonl" in hint

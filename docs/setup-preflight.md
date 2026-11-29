@@ -101,3 +101,26 @@ aborts nor forgets it, and flipping it back on never starts a second one.
 (ADR 0008) must allow both hosts; the fetch consults the allowlist on the initial URL
 **and on every redirect hop**, and refuses a hop that leaves `*.githubusercontent.com`
 — reporting the allowlist's message instead of a socket error.
+
+## The card export after a br upgrade
+
+When a store last written by br 0.3 or older is opened by br 0.7.x, br can refuse its
+automatic export of `issues.jsonl` with `Sync conflict: JSONL changed for issue …`. The
+write itself lands; only the export stops updating. Usually this is a false alarm: the
+old export records changes the way the old br wrote them, and the cards are identical.
+
+The board handles both cases on its own:
+
+- **Same cards (the false alarm).** The board compares the export with its database. When
+  the export holds nothing the database lacks, it re-exports from the database once
+  (`br sync --flush-only --force`) and logs `re-exported … from the board database`. No
+  warning is raised, and the next write exports normally. The store's compaction does the
+  same when its flush hits the conflict.
+- **The export has changes the database doesn't** (a card only in the export, a newer copy,
+  or the same timestamp with a different status or title, for example a teammate's edits
+  pulled with git). Nothing is overwritten. The board keeps working, and the console shows
+  a **store_export** warning with the export's path and the two commands:
+  - keep those changes: in the store's folder run `br sync --merge --db <db>`;
+  - the export is only out of date: run `br sync --flush-only --force --db <db>`.
+
+The check runs at most once every 10 minutes per store.

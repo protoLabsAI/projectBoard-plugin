@@ -241,6 +241,7 @@ STORE_SEAMS: dict[str, str] = {
     "_prepare_ready": "UNCOVERED",
     "_show_by_id": "REAL",  # #401: live_cards' detail reads, real `br` (test_work_snapshot_review_401.py)
     "add_dependency": "REAL",
+    "_handle_export_conflict": "REAL",  # the post-upgrade re-export over a br 0.2.16 store fixture, real `br` (tests/test_integration.py)
     "archive_stale": "REAL",  # #793: age + count cap through real `br` (tests/test_store.py)
     "attach_pr": "REAL",  # #402: every shape through real `br` in tests/test_attach_pr_402.py
     "block_from_review": "REAL",  # #401 review: real `br` in tests/test_work_snapshot_review_401.py

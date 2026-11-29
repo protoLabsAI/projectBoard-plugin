@@ -115,6 +115,9 @@ LEGACY_BINDING_KEY = "legacy_binding"
 # The claim-stall health signal (#462): ready work, a free slot, and no claim scan finished for
 # `claim_stall_ticks` ticks. A health gap, not a setup check: reported, never a pause.
 CLAIM_STALL_KEY = "claim_stall"
+# The card export (issues.jsonl) disagrees with the db after a br upgrade and br refused to
+# overwrite it; the false alarm is healed in place, a real disagreement lands here.
+STORE_EXPORT_KEY = "store_export"
 REPORT_KEYS: tuple[str, ...] = SETUP_KEYS + (
     LOOP_STALE_KEY,
     LEGACY_STORE_KEY,
@@ -125,6 +128,7 @@ REPORT_KEYS: tuple[str, ...] = SETUP_KEYS + (
     PREFLIGHT_KEY,
     LEGACY_BINDING_KEY,
     CLAIM_STALL_KEY,
+    STORE_EXPORT_KEY,
 )
 # The config keys the running loop reads ONCE at construction and cannot pick up on a
 # reload (``coder`` is live since v0.42.0 — see loop.LIVE_STR_KNOBS). A reload that
@@ -839,6 +843,7 @@ def setup_status(
           "legacy_binding": dict,      # flat repo/local_gate_cmd still set beside projects: (#454), {} when none
           "legacy_binding_hint": str,  # which binding wins for which cards, "" when none
           "claim_stall_hint": str,  # #462: ready work, a free slot, no claim scan for N ticks; "" when none
+          "store_export_hint": str,  # issues.jsonl disagrees with the db and br won't overwrite it; "" when none
           "ready": bool,               # every check ok
         }
 
@@ -1024,6 +1029,9 @@ def setup_status(
     status["legacy_binding"] = legacy_bind
     status["legacy_binding_hint"] = legacy_binding_hint(legacy_bind)
     status["claim_stall_hint"] = health.claim_stall_hint()
+    # br 0.7.x refused its automatic JSONL export and the export really disagrees with
+    # the db (the false alarm after an upgrade is re-exported in place, store.py).
+    status["store_export_hint"] = store_mod.export_conflict_hint()
     status["ready"] = all(status[k]["ok"] for k in SETUP_KEYS)
     return status
 
@@ -1305,6 +1313,8 @@ class GapReporter:
                 msg = str((status or {}).get("legacy_binding_hint") or "") or None
             elif key == CLAIM_STALL_KEY:
                 msg = str((status or {}).get("claim_stall_hint") or "") or None
+            elif key == STORE_EXPORT_KEY:
+                msg = str((status or {}).get("store_export_hint") or "") or None
             else:
                 check = (status or {}).get(key) or {}
                 msg = None if check.get("ok", False) else (str(check.get("hint") or "") or f"{key} check failed")
