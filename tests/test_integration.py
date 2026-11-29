@@ -415,7 +415,7 @@ def test_json_shape_show_for_raw_features_with_comments(board):
 @requires_br
 @pytest.mark.br_shape  # version-AWARE now (#324): it adapts to whichever `br ready --json`
 # shape the installed binary returns, so it belongs on the normal cross-version gate — the
-# 0.1.23 leg exercises the label-LESS path, the 0.2.16/0.3.2 legs the label-CARRYING one.
+# 0.1.23 leg exercises the label-LESS path, the 0.2.16/0.7.6 legs the label-CARRYING one.
 def test_json_shape_ready_for_ready_queue_omits_labels(board, tmp_path, monkeypatch):
     """`br ready --json` (ready_queue) SHAPE contract, across br versions (#324).
     beads-rust ≤0.1.23 OMITS the `labels` field from `br ready --json` rows, so
