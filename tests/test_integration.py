@@ -30,8 +30,10 @@ leg exercises the label-less path, the newer legs the label-carrying one.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -981,3 +983,69 @@ def test_compact_store_restores_the_whole_live_set_when_the_swap_fails_part_way(
     assert _integrity(board) == "ok"
     assert set(ids) <= {f["id"] for f in board.list_features(include_archived=True)}
     assert not list((tmp_path / ".beads").glob("*.compact-old"))
+
+
+_BR_0216_FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "br_0_2_16_store", "beads")
+
+
+def _board_on_0216_store(tmp_path):
+    """A board over a copy of a store written by br 0.2.16 (3 feature cards)."""
+    shutil.copytree(_BR_0216_FIXTURE, tmp_path / ".beads")
+    store_mod._EXPORT_STATE.clear()
+    return BeadsBoard(repo=str(tmp_path), actor="test")
+
+
+def _needs_br_07():
+    v = _br_version()
+    if not v or tuple(int(x) for x in v.split(".")[:2]) < (0, 7):
+        pytest.skip("the upgrade sync conflict is a br 0.7.x behavior")
+
+
+@requires_br
+@pytest.mark.br_shape
+def test_upgrade_sync_conflict_on_an_old_store_is_re_exported_in_place(tmp_path, caplog):
+    """br 0.7.x refuses its first automatic export over a store br 0.2.16 wrote, though
+    the content is the same. The board re-exports from its database once, says so in the
+    log, raises no operator warning, and later writes export normally."""
+    _needs_br_07()
+    board = _board_on_0216_store(tmp_path)
+    fid = sorted(f["id"] for f in board.list_features())[0]
+    with caplog.at_level("INFO", logger="protoagent.plugins.project_board"):
+        board._run("update", fid, "--add-label", "after-upgrade")
+    assert "re-exported" in caplog.text
+    assert store_mod.export_conflict_hint() == ""
+    jsonl = (tmp_path / ".beads" / "issues.jsonl").read_text()
+    assert "after-upgrade" in jsonl  # the export caught up with the write
+    proc = subprocess.run(
+        [store_mod.BR, "update", fid, "--add-label", "second", "--json"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0 and "AUTO_FLUSH_FAILED" not in proc.stderr
+    assert _integrity(board) == "ok"
+
+
+@requires_br
+@pytest.mark.br_shape
+def test_a_real_export_disagreement_is_left_alone_and_tells_the_operator_what_to_run(tmp_path):
+    """The JSONL holds a change the db doesn't (a teammate's edit): nothing is forced, and
+    the operator gets plain copy with both commands."""
+    _needs_br_07()
+    board_dir = tmp_path
+    shutil.copytree(_BR_0216_FIXTURE, board_dir / ".beads")
+    jsonl = board_dir / ".beads" / "issues.jsonl"
+    lines = jsonl.read_text().splitlines()
+    first = json.loads(lines[0])
+    first["title"] = "Edited by a teammate"
+    lines[0] = json.dumps(first)
+    jsonl.write_text("\n".join(lines) + "\n")
+    store_mod._EXPORT_STATE.clear()
+    board = BeadsBoard(repo=str(board_dir), actor="test")
+    other = json.loads(lines[1])["id"]
+    board._run("update", other, "--add-label", "x")
+    hint = store_mod.export_conflict_hint()
+    if not hint:
+        pytest.skip("this br imported the edit instead of refusing the export")
+    assert "br sync --merge" in hint and "br sync --flush-only --force" in hint
+    assert "Edited by a teammate" in jsonl.read_text()  # never overwritten

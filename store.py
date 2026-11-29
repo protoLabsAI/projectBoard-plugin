@@ -453,6 +453,97 @@ PURGE_COLD_FILE = "archive.jsonl"
 COMPACT_MIN_CARDS = 50
 COMPACT_RETRY_AFTER_S = 6 * 3600  # after a failed rebuild, wait this long before trying again
 _NEVER_USED = re.compile(r"^Page \d+: never used$")
+# br 0.7.x refuses its automatic JSONL export when issues.jsonl disagrees with the db's
+# record of its last export ("Sync conflict"). The write itself landed; only the export
+# stopped. On a store last written by br <= 0.3 this is a false alarm (0.7.x hashes
+# timestamps differently): the content is identical, so one forced export re-baselines it.
+# When the JSONL really holds changes the db lacks, nothing is overwritten and the
+# operator is told what to run (``export_conflict_hint``).
+_EXPORT_FAIL_RE = re.compile(r"AUTO_FLUSH_FAILED|automatic JSONL export failed|Sync conflict", re.I)
+EXPORT_HEAL_RETRY_S = 600.0
+_EXPORT_STATE: dict[str, dict] = {}  # db path -> {"checked_at": float, "hint": str, "rechecked_at": float}
+_COMPACT_CONFLICT_LOGGED_AT = 0.0  # compaction's conflict-skip warning, at most once per EXPORT_HEAL_RETRY_S
+EXPORT_HINT_RECHECK_S = 60.0  # how often a raised store_export warning re-checks whether it was fixed
+_EXPORT_STATE_LOCK = threading.Lock()
+_EXPORT_CONFLICT = object()  # compaction's "br refused the flush with a sync conflict" sentinel
+
+
+def _export_differences_at(db: str) -> int | None:
+    """How many cards the JSONL holds that the db would lose to a forced export: a card
+    only in the JSONL, a JSONL copy updated later than the db's, or the same update time
+    with a different status or title (an edit that kept the stamp). A card the db holds
+    newer is not counted: the export lags it because br refused to write it. Times
+    compare as instants, so 0.2's ``+00:00`` and 0.7's ``Z`` agree. None when either
+    side can't be read."""
+    import sqlite3
+
+    jsonl = os.path.join(os.path.dirname(db), "issues.jsonl")
+    try:
+        on_disk: dict[str, tuple] = {}
+        with open(jsonl, encoding="utf-8") as fh:
+            for line in fh:
+                if line.strip():
+                    r = json.loads(line)
+                    on_disk[r["id"]] = (r.get("status"), r.get("title"), _parse_closed_at(r.get("updated_at")))
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        try:
+            in_db = {
+                row[0]: (row[1], row[2], _parse_closed_at(row[3]))
+                for row in con.execute("select id, status, title, updated_at from issues")
+            }
+        finally:
+            con.close()
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, sqlite3.Error):
+        return None  # unreadable, or a line that isn't a card object: no verdict, nothing forced
+    ahead = 0
+    for fid, (status, title, stamp) in on_disk.items():
+        mine = in_db.get(fid)
+        if mine is None:
+            ahead += 1
+            continue
+        db_status, db_title, db_stamp = mine
+        if stamp is not None and db_stamp is not None and stamp > db_stamp:
+            ahead += 1
+        elif stamp == db_stamp and (status, title) != (db_status, db_title):
+            ahead += 1
+    return ahead
+
+
+def export_conflict_hint(*, now: float | None = None) -> str:
+    """Operator copy for a board whose card export really disagrees with its db, "" when
+    none does (the setup check's ``store_export_hint``). A raised warning re-checks its
+    store at most every EXPORT_HINT_RECHECK_S and clears once the export holds nothing the
+    db lacks, so it goes away after the operator runs either fix, without a restart."""
+    now = time.time() if now is None else now
+    with _EXPORT_STATE_LOCK:
+        due = [
+            db
+            for db, st in _EXPORT_STATE.items()
+            if st.get("hint") and now - st.get("rechecked_at", 0.0) >= EXPORT_HINT_RECHECK_S
+        ]
+        for db in due:
+            _EXPORT_STATE[db]["rechecked_at"] = now
+    for db in due:
+        if _export_differences_at(db) == 0:
+            with _EXPORT_STATE_LOCK:
+                _EXPORT_STATE[db]["hint"] = ""
+            log.info("[project_board] the card export for %s matches the board database again", db)
+    with _EXPORT_STATE_LOCK:
+        return " ".join(st["hint"] for st in _EXPORT_STATE.values() if st.get("hint"))
+
+
+def _export_conflict_copy(db: str, differing: int) -> str:
+    beads = os.path.dirname(db)
+    return (
+        f"The board's card export ({os.path.join(beads, 'issues.jsonl')}) has stopped updating. "
+        f"It holds changes to {differing} card(s) that the board's database doesn't have, and br "
+        "won't overwrite them. The board keeps working. If those changes should be kept (for "
+        f"example a teammate's edits pulled with git), merge them: in {beads} run "
+        f"`br sync --merge --db {db}`. If the export is only out of date, rebuild it from the "
+        f"board: run `br sync --flush-only --force --db {db}`."
+    )
+
+
 # A feature others build *on*: dependents gate on its MERGE, never its review (vs a
 # non-foundation blocker, which can release dependents at in_review under dep_gate:
 # review). Inert under the default dep_gate: merge (then every blocker gates on merge).
@@ -2479,6 +2570,8 @@ class BeadsBoard:
             if jerr.get("code") == "ISSUE_NOT_FOUND" or _NOT_FOUND_RE.search(err or ""):
                 raise BoardNotFound(f"`br {' '.join(args)}` failed: {reason[:300]}")
             raise BoardError(f"`br {' '.join(args)}` failed: {reason[:300]}")
+        if err and args and args[0] != "sync" and _EXPORT_FAIL_RE.search(err):
+            self._handle_export_conflict()
         if not want_json:
             return proc.stdout.strip()
         # `br` prefixes some JSON with INFO log lines on stderr; stdout is clean JSON.
@@ -5205,6 +5298,48 @@ class BeadsBoard:
                 log.warning("[project_board] archive pass: labeling %s failed (skipped this sweep)", fid)
         return archived
 
+    # ── the card export after a br upgrade ───────────────────────────────────────
+    def _export_differences(self, db: str) -> int | None:
+        return _export_differences_at(db)
+
+    def _handle_export_conflict(self) -> bool:
+        """br reported that its automatic export failed. Re-baseline the export when the
+        JSONL and the db hold the same cards (the false alarm after a br upgrade); otherwise
+        leave both alone and raise the operator hint. Rate-limited per db; never raises.
+        Returns True when the export was re-baselined."""
+        db = self._store_db_path()
+        if not db:
+            return False
+        now = time.time()
+        with _EXPORT_STATE_LOCK:
+            st = _EXPORT_STATE.setdefault(db, {"checked_at": 0.0, "hint": "", "rechecked_at": 0.0})
+            if now - st["checked_at"] < EXPORT_HEAL_RETRY_S:
+                return False
+            st["checked_at"] = now
+        try:
+            differing = self._export_differences(db)
+            if differing == 0:
+                self._run("sync", "--flush-only", "--force")
+                log.info(
+                    "[project_board] re-exported %s from the board database: br reported a sync "
+                    "conflict, but the export and the database held the same cards (a br upgrade "
+                    "reads the old export's timestamps differently)",
+                    os.path.join(os.path.dirname(db), "issues.jsonl"),
+                )
+                with _EXPORT_STATE_LOCK:
+                    st.update(hint="")
+                return True
+            if differing:
+                hint = _export_conflict_copy(db, differing)
+                with _EXPORT_STATE_LOCK:
+                    first = not st["hint"]
+                    st.update(hint=hint)
+                if first:
+                    log.warning("[project_board] %s", hint)
+        except Exception:  # noqa: BLE001 — an export repair must never fail the write that triggered it
+            log.warning("[project_board] could not check the card export after a br sync conflict", exc_info=True)
+        return False
+
     # ── compaction: rebuild the store without long-archived cards (#872) ──────
     def _cold_archive_path(self) -> str:
         """``archive.jsonl`` beside the board db (the repo's ``.beads/`` if unresolved)."""
@@ -5260,6 +5395,7 @@ class BeadsBoard:
         now: float | None = None,
         *,
         min_cards: int = COMPACT_MIN_CARDS,
+        _retry: bool = True,
     ) -> list[str]:
         """Remove every archived card closed more than ``purge_after_days`` ago from the
         store by rebuilding it, and return the removed ids (oldest first); [] when off,
@@ -5287,11 +5423,33 @@ class BeadsBoard:
         beads = os.path.dirname(db)
         jsonl = os.path.join(beads, "issues.jsonl")
         cutoff = (time.time() if now is None else now) - float(purge_after_days) * 86400.0
+        result = self._compact_locked(db, beads, jsonl, cutoff, min_cards)
+        if result is _EXPORT_CONFLICT:
+            # br refused the flush with a sync conflict. The re-baseline needs the br lock
+            # the pass held, so it runs here, and the pass runs once more if it worked.
+            if _retry and self._handle_export_conflict():
+                return self.compact_store(purge_after_days, now, min_cards=min_cards, _retry=False)
+            global _COMPACT_CONFLICT_LOGGED_AT
+            if time.time() - _COMPACT_CONFLICT_LOGGED_AT >= EXPORT_HEAL_RETRY_S:
+                _COMPACT_CONFLICT_LOGGED_AT = time.time()
+                log.warning(
+                    "[project_board] compaction skipped: br refused to export the cards (sync conflict); "
+                    "it runs again once the export matches the database (see the store_export warning)"
+                )
+            return []
+        return result
+
+    def _compact_locked(self, db: str, beads: str, jsonl: str, cutoff: float, min_cards: int):
+        """compact_store's body, all of it under the process `br` lock (no write can land
+        between the flush and the swap). Returns the removed ids, [] on skip or failure, or
+        ``_EXPORT_CONFLICT`` when br refused the flush with a sync conflict."""
         with _br_lock():
             flush = _run_br_process(
                 [BR, "sync", "--flush-only", "--db", db, "--actor", self.actor], cwd=beads, args=("sync",)
             )
             if flush.returncode != 0 or not os.path.exists(jsonl):
+                if _EXPORT_FAIL_RE.search((flush.stderr or "") + (flush.stdout or "")):
+                    return _EXPORT_CONFLICT
                 log.warning(
                     "[project_board] compaction skipped: `br sync --flush-only` failed: %s", (flush.stderr or "")[:200]
                 )

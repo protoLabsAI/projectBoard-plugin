@@ -572,6 +572,7 @@ def test_reporter_sends_failing_hints_once_and_clears_on_recovery():
         ("preflight", None),
         ("legacy_binding", None),
         ("claim_stall", None),
+        ("store_export", None),
     ]
     # steady state → nothing forwarded (a 30 s tick must not spam the host)
     assert rep.report(_status(br=False, coder=False)) == {}
@@ -844,6 +845,7 @@ def test_register_reports_every_failing_check_to_a_host_with_the_seam(monkeypatc
         "preflight",
         "legacy_binding",
         "claim_stall",
+        "store_export",
     ]
     assert msgs["br"] is None and msgs["loop"] is None and msgs["db_legacy"] is None
     assert msgs["coder"] == setup_check.NO_CODER_HINT
@@ -1836,3 +1838,20 @@ def test_the_roster_listing_counts_only_named_acp_delegates(monkeypatch):
     monkeypatch.setitem(sys.modules, "plugins.delegates", types.ModuleType("plugins.delegates"))
     monkeypatch.setitem(sys.modules, "plugins.delegates.store", store)
     assert setup_check._default_acp_delegate_names() == ["opus", "sonnet"]
+
+
+def test_reporter_forwards_the_store_export_warning_and_clears_it():
+    host = _HostWithSeam()
+    rep = GapReporter(host)
+    rep.report(_status())
+    host.calls.clear()
+    hint = "The board's card export (/x/issues.jsonl) has stopped updating."
+    assert rep.report({**_status(), "store_export_hint": hint}) == {"store_export": hint}
+    assert host.calls == [("store_export", hint)]
+    assert rep.report(_status()) == {"store_export": None}
+
+
+def test_setup_status_carries_the_store_export_hint(monkeypatch):
+    monkeypatch.setattr(setup_check.store_mod, "export_conflict_hint", lambda: "export hint")
+    st = setup_check.setup_status({})
+    assert st["store_export_hint"] == "export hint"

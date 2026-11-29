@@ -5617,3 +5617,117 @@ def test_compaction_plan_only_removes_feature_and_task_cards():
     rows = [_row("bd-f"), _row("bd-t", itype="task"), _row("bd-e", itype="epic"), _row("bd-b", itype="bug")]
     remove, _keep = BeadsBoard._compaction_plan(rows, cutoff=_NOW)
     assert remove == {"bd-f", "bd-t"}
+
+
+def test_export_conflict_copy_names_both_commands_and_the_paths():
+    hint = store._export_conflict_copy("/inst/.beads/project-board.db", 2)
+    assert "2 card(s)" in hint
+    assert "br sync --merge --db /inst/.beads/project-board.db" in hint
+    assert "br sync --flush-only --force --db /inst/.beads/project-board.db" in hint
+    assert "/inst/.beads/issues.jsonl" in hint
+
+
+# ── the card export after a br upgrade (host-free) ───────────────────────────────
+
+
+def _export_store(tmp_path, db_rows, jsonl_rows):
+    """A minimal store: a sqlite `issues` table and an issues.jsonl beside it."""
+    import json as _json
+    import sqlite3
+
+    beads = tmp_path / ".beads"
+    beads.mkdir(exist_ok=True)
+    db = beads / "project-board.db"
+    con = sqlite3.connect(db)
+    con.execute("create table if not exists issues (id text primary key, status text, title text, updated_at text)")
+    con.execute("delete from issues")
+    con.executemany("insert into issues values (?, ?, ?, ?)", db_rows)
+    con.commit()
+    con.close()
+    (beads / "issues.jsonl").write_text(
+        "".join(_json.dumps({"id": i, "status": st, "title": t, "updated_at": u}) + "\n" for i, st, t, u in jsonl_rows)
+    )
+    return str(db)
+
+
+_T1 = "2026-11-01T10:00:00.123456+00:00"
+_T1Z = "2026-11-01T10:00:00.123456Z"
+_T2 = "2026-11-02T10:00:00+00:00"
+
+
+@pytest.mark.parametrize(
+    "db_rows,jsonl_rows,expected",
+    [
+        ([("a", "open", "A", _T1)], [("a", "open", "A", _T1Z)], 0),  # +00:00 vs Z: the same instant
+        ([("a", "open", "A", _T2)], [("a", "open", "A", _T1)], 0),  # the db is newer: the export just lags
+        ([("a", "open", "A", _T1)], [("a", "open", "A", _T2)], 1),  # the export is newer
+        ([("a", "open", "A", _T1)], [("a", "open", "Edited", _T1)], 1),  # same stamp, different title
+        ([], [("a", "open", "A", _T1)], 1),  # a card only in the export
+        ([("a", "open", "A", _T1)], [], 0),  # a card only in the db
+    ],
+)
+def test_export_differences_counts_only_what_a_forced_export_would_lose(tmp_path, db_rows, jsonl_rows, expected):
+    assert store._export_differences_at(_export_store(tmp_path, db_rows, jsonl_rows)) == expected
+
+
+def test_export_differences_is_none_when_a_side_cannot_be_read(tmp_path):
+    assert store._export_differences_at(str(tmp_path / "missing.db")) is None
+    db = _export_store(tmp_path, [("a", "open", "A", _T1)], [])
+    (tmp_path / ".beads" / "issues.jsonl").write_text("[1, 2]\n")  # valid JSON, not a card
+    assert store._export_differences_at(db) is None
+
+
+def _export_board(make_board, tmp_path, db):
+    calls = []
+
+    def run(*args, want_json=False, with_has_more=False):
+        calls.append(args)
+        return "" if not want_json else []
+
+    b = make_board(run, repo=str(tmp_path))
+    b.db = db
+    store._EXPORT_STATE.clear()
+    return b, calls
+
+
+def test_a_false_alarm_is_re_exported_and_raises_no_warning(make_board, tmp_path):
+    db = _export_store(tmp_path, [("a", "open", "A", _T1)], [("a", "open", "A", _T1Z)])
+    b, calls = _export_board(make_board, tmp_path, db)
+    assert b._handle_export_conflict() is True
+    assert ("sync", "--flush-only", "--force") in calls
+    assert store.export_conflict_hint() == ""
+
+
+def test_a_real_disagreement_is_not_forced_and_the_warning_clears_once_fixed(make_board, tmp_path):
+    db = _export_store(tmp_path, [("a", "open", "A", _T1)], [("a", "open", "Edited", _T1)])
+    b, calls = _export_board(make_board, tmp_path, db)
+    assert b._handle_export_conflict() is False
+    assert not [c for c in calls if c[:1] == ("sync",)]
+    t0 = store._EXPORT_STATE[os.path.abspath(db)]["checked_at"]
+    assert "br sync --merge" in store.export_conflict_hint(now=t0)
+    assert b._handle_export_conflict() is False and len(calls) == 0  # rate-limited: no second look
+    # The operator merges; the next re-check (after EXPORT_HINT_RECHECK_S) clears the warning.
+    _export_store(tmp_path, [("a", "open", "Edited", _T1)], [("a", "open", "Edited", _T1)])
+    assert "br sync --merge" in store.export_conflict_hint(now=t0)  # not due yet
+    assert store.export_conflict_hint(now=t0 + store.EXPORT_HINT_RECHECK_S + 1) == ""
+
+
+def test_compaction_heals_a_sync_conflict_then_runs_once_more(make_board, tmp_path, monkeypatch):
+    db = _export_store(tmp_path, [], [])
+    b, _calls = _export_board(make_board, tmp_path, db)
+    results = iter([store._EXPORT_CONFLICT, ["bd-x"]])
+    monkeypatch.setattr(b, "_compact_locked", lambda *a, **k: next(results))
+    monkeypatch.setattr(b, "_handle_export_conflict", lambda: True)
+    assert b.compact_store(7, now=_NOW) == ["bd-x"]
+
+
+def test_compaction_logs_once_when_the_conflict_is_unresolved(make_board, tmp_path, monkeypatch, caplog):
+    db = _export_store(tmp_path, [], [])
+    b, _calls = _export_board(make_board, tmp_path, db)
+    monkeypatch.setattr(b, "_compact_locked", lambda *a, **k: store._EXPORT_CONFLICT)
+    monkeypatch.setattr(b, "_handle_export_conflict", lambda: False)
+    monkeypatch.setattr(store, "_COMPACT_CONFLICT_LOGGED_AT", 0.0)
+    with caplog.at_level("WARNING", logger="protoagent.plugins.project_board"):
+        assert b.compact_store(7, now=_NOW) == []
+        assert b.compact_store(7, now=_NOW) == []
+    assert caplog.text.count("compaction skipped: br refused to export") == 1
