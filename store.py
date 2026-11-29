@@ -451,6 +451,7 @@ ARCHIVE_KEEP_DONE_DEFAULT = 100
 PURGE_AFTER_DAYS_DEFAULT = 0
 PURGE_COLD_FILE = "archive.jsonl"
 COMPACT_MIN_CARDS = 50
+COMPACT_RETRY_AFTER_S = 6 * 3600  # after a failed rebuild, wait this long before trying again
 _NEVER_USED = re.compile(r"^Page \d+: never used$")
 # A feature others build *on*: dependents gate on its MERGE, never its review (vs a
 # non-foundation blocker, which can release dependents at in_review under dep_gate:
@@ -5233,6 +5234,8 @@ class BeadsBoard:
         remove: set[str] = set()
         for r in rows:
             labels = r.get("labels") or []
+            if r.get("issue_type") not in PULLABLE_ISSUE_TYPES:
+                continue  # feature/task cards only; epics, milestones and others stay
             if r.get("status") != "closed" or LABEL_ARCHIVED not in labels:
                 continue
             if any(str(lbl).startswith(LABEL_IDEM_PREFIX) for lbl in labels):
@@ -5267,11 +5270,16 @@ class BeadsBoard:
         the kept records to a staging ``.beads/`` beside the db; ``br init`` + ``br sync
         --import-only --rebuild`` there; require ``PRAGMA integrity_check`` = ok and the
         kept count; append every removed record, verbatim, to the cold archive; then swap
-        the staged db and jsonl in by rename (the live db's WAL and SHM are moved aside
-        first, and back if the swap fails). Removed cards leave ``include_archived`` and
+        the staged db and jsonl in by rename, with the whole live set (db, WAL, SHM,
+        jsonl) moved aside first and restored as a unit if any step fails. A failed
+        rebuild is not retried for COMPACT_RETRY_AFTER_S. Each cold-archive line is the
+        card's raw issues.jsonl record. Removed cards leave ``include_archived`` and
         the retro; the cold archive is their only record."""
         if not purge_after_days or purge_after_days <= 0:
             return []
+        failed_at = getattr(self, "_compact_failed_at", None)
+        if failed_at is not None and time.time() - failed_at < COMPACT_RETRY_AFTER_S:
+            return []  # a rebuild failed recently; don't repeat the staging work every sweep
         db = self._store_db_path()
         if not db or not os.path.exists(db):
             log.warning("[project_board] compaction skipped: can't resolve the board db file")
@@ -5327,16 +5335,25 @@ class BeadsBoard:
                     for row, line in zip(rows, lines):
                         if row["id"] in remove:
                             fh.write(line + "\n")
-                for suffix in ("-wal", "-shm"):
-                    if os.path.exists(db + suffix):
-                        os.replace(db + suffix, db + suffix + ".compact-old")
-                        aside.append((db + suffix + ".compact-old", db + suffix))
+                # Move the WHOLE live set aside (db, its WAL/SHM, the jsonl) before anything
+                # new lands, so a failure part-way restores the old set as one unit and an
+                # old WAL never sits beside a new db.
+                for path in (db + "-wal", db + "-shm", db, jsonl):
+                    if os.path.exists(path):
+                        os.replace(path, path + ".compact-old")
+                        aside.append((path + ".compact-old", path))
                 os.replace(stage_db, db)
                 os.replace(os.path.join(stage_beads, "issues.jsonl"), jsonl)
             except Exception:
+                if aside:
+                    # Drop whatever new file landed, then put every original back.
+                    for _moved, original in aside:
+                        with contextlib.suppress(OSError):
+                            os.unlink(original)
                 for moved, original in aside:
                     with contextlib.suppress(OSError):
                         os.replace(moved, original)
+                self._compact_failed_at = time.time()
                 if cold_start is not None:
                     with contextlib.suppress(OSError), open(cold, "r+b") as fh:
                         fh.truncate(cold_start)
@@ -5347,6 +5364,7 @@ class BeadsBoard:
             for moved, _original in aside:
                 with contextlib.suppress(OSError):
                     os.unlink(moved)
+        self._compact_failed_at = None
         work_snapshot.mark_stale()
         with contextlib.suppress(Exception):
             from . import read_cache

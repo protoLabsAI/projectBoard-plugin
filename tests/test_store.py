@@ -5578,9 +5578,10 @@ def test_compact_store_is_off_at_zero_and_never_touches_br(make_board, monkeypat
     assert br.calls == [] and calls == []
 
 
-def _row(fid, *, status="closed", labels=("archived",), closed_at="2026-01-01T00:00:00Z", deps=()):
+def _row(fid, *, status="closed", labels=("archived",), closed_at="2026-01-01T00:00:00Z", deps=(), itype="feature"):
     return {
         "id": fid,
+        "issue_type": itype,
         "status": status,
         "labels": list(labels),
         "closed_at": closed_at,
@@ -5610,3 +5611,9 @@ def test_compaction_plan_drops_a_removed_cards_own_edges():
     rows = [_row("bd-epic", status="open", labels=(), closed_at=None), _row("bd-child", deps=["bd-epic"])]
     remove, keep = BeadsBoard._compaction_plan(rows, cutoff=_NOW)
     assert remove == {"bd-child"} and keep == {"bd-epic"}
+
+
+def test_compaction_plan_only_removes_feature_and_task_cards():
+    rows = [_row("bd-f"), _row("bd-t", itype="task"), _row("bd-e", itype="epic"), _row("bd-b", itype="bug")]
+    remove, _keep = BeadsBoard._compaction_plan(rows, cutoff=_NOW)
+    assert remove == {"bd-f", "bd-t"}

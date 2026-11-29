@@ -605,11 +605,12 @@ store without them: it flushes the db to `issues.jsonl`, writes the kept records
 staging `.beads/`, rebuilds a fresh db there with `br sync --import-only --rebuild`,
 requires `PRAGMA integrity_check` to pass, appends every removed record to `archive.jsonl`
 beside the db, and swaps the new db and JSONL in by rename. It holds the process `br` lock
-throughout, and on any failure the live store is left as it was. It never uses
+throughout, and on any failure the live store is left as it was (a failed rebuild waits
+six hours before it is tried again). Only feature and task cards are removed. It never uses
 `br delete`: bulk `br delete --hard` corrupted the board db on br 0.2.16 (#872). A card
 that a card still on the board depends on is kept, and so is a card carrying an
 idempotency key (`idem:`), so create-or-get never mints a duplicate. `archive.jsonl` is
-the only record of a removed card: `include_archived` and the board retro no longer see
+the only record of a removed card (one raw `issues.jsonl` record per line): `include_archived` and the board retro no longer see
 it. `0` (the default) never removes anything. Use it when a long closed history makes every
 `br` call slow: the store is re-read on nearly every board action, so its size is CPU on
 every tick.
