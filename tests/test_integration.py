@@ -854,102 +854,96 @@ def test_gh_merge_hold_marker_round_trip_through_real_br(board):
         assert cleared["merge_hold"] is True
 
 
-def _br_supports_purge() -> bool:
-    import subprocess
-
-    out = subprocess.run([store_mod.BR, "--version"], capture_output=True, text=True).stdout
-    return not out.split()[-1].startswith("0.1.") if out.split() else False
-
-
 def _close_archived(board, fid):
     board._run("close", fid)
     board._run("update", fid, "--add-label", store_mod.LABEL_ARCHIVED)
 
 
+def _br_version() -> str:
+    import subprocess
+
+    out = subprocess.run([store_mod.BR, "--version"], capture_output=True, text=True).stdout.split()
+    return out[-1] if out else ""
+
+
+def _integrity(board) -> str:
+    import sqlite3
+
+    con = sqlite3.connect(board._store_db_path())
+    try:
+        return con.execute("PRAGMA integrity_check").fetchone()[0]
+    finally:
+        con.close()
+
+
 @requires_br
 @pytest.mark.br_shape
-def test_purge_archived_deletes_for_real_keeps_a_cold_copy_and_live_blockers(board, tmp_path):
-    """The purge through REAL `br delete --hard`: the old archived card leaves the store
-    (and the JSONL), its full record lands in archive.jsonl first, an archived card that
-    an open card still depends on is kept, and a closed card that is not archived is
-    never touched."""
+def test_compact_store_rebuilds_without_old_archived_cards_and_keeps_live_links(board, tmp_path):
+    """The compaction through REAL `br`: old archived cards leave the store and the JSONL,
+    each lands verbatim in archive.jsonl, the rebuilt db passes integrity_check, an
+    archived card a live card depends on stays, an idem:-keyed card stays, a closed card
+    that is not archived stays, and the board keeps working after the swap."""
     import json
     import time
 
     blocker = board.create_feature("Archived blocker", spec="s")["id"]
-    dependent = board.create_feature("Open dependent", spec="s")["id"]
-    board.add_dependency(dependent, blocker)
-    gone = board.create_feature("Archived and old", spec="s")["id"]
+    live = board.create_feature("Live card", spec="s")["id"]
+    board.add_dependency(live, blocker)
+    gone = [board.create_feature(f"Old {i}", spec="s")["id"] for i in range(3)]
+    keyed = board.create_feature("Keyed", spec="s", idempotency_key="retry-me")["id"]
     unarchived = board.create_feature("Closed, not archived", spec="s")["id"]
-    _close_archived(board, blocker)
-    _close_archived(board, gone)
+    for fid in (blocker, *gone, keyed):
+        _close_archived(board, fid)
     board._run("close", unarchived)
 
     later = time.time() + 10 * 86400  # every card is 10 days closed
-    assert board.purge_archived(0, now=later) == []  # 0 = off
-    if not _br_supports_purge():
-        # br 0.1.x: its dry run is text, so the dependency check can't run — purge nothing.
-        assert board.purge_archived(7, now=later) == []
-        assert gone in {f["id"] for f in board.list_features(include_archived=True)}
-        return
-    assert board.purge_archived(30, now=later) == []  # inside the window
+    assert board.compact_store(0, now=later, min_cards=1) == []  # 0 = off
+    assert board.compact_store(30, now=later, min_cards=1) == []  # inside the window
+    assert board.compact_store(7, now=later, min_cards=4) == []  # fewer due than the minimum
 
-    assert board.purge_archived(7, now=later) == [gone]
+    if _br_version().startswith("0.1."):
+        # br 0.1.x writes a db the verification can't open, so the rebuild is refused and
+        # the live store stays exactly as it was.
+        assert board.compact_store(7, now=later, min_cards=1) == []
+        assert set(gone) <= {f["id"] for f in board.list_features(include_archived=True)}
+        return
+    assert board.compact_store(7, now=later, min_cards=1) == gone
+    assert _integrity(board) == "ok"
     left = {f["id"] for f in board.list_features(include_archived=True)}
-    assert gone not in left
-    assert {blocker, dependent, unarchived} <= left
-    assert gone not in (tmp_path / ".beads" / "issues.jsonl").read_text()
+    assert not (set(gone) & left)
+    assert {blocker, live, keyed, unarchived} <= left
+    jsonl = (tmp_path / ".beads" / "issues.jsonl").read_text()
+    assert not any(g in jsonl for g in gone)
 
     cold = [json.loads(line) for line in (tmp_path / ".beads" / "archive.jsonl").read_text().splitlines()]
-    assert [c["issue"]["id"] for c in cold] == [gone]
-    assert cold[0]["issue"]["title"] == "Archived and old" and cold[0]["purged_at"]
+    assert sorted(c["id"] for c in cold) == sorted(gone)
+    assert {c["title"] for c in cold} == {"Old 0", "Old 1", "Old 2"}
 
-    # A card with an idempotency key is never purged: create-or-get still finds it.
-    keyed = board.create_feature("Keyed", spec="s", idempotency_key="retry-me")["id"]
-    _close_archived(board, keyed)
-    assert keyed not in board.purge_archived(7, now=time.time() + 10 * 86400)
+    # Create-or-get still finds the keyed card, and the board takes new writes.
     assert board.create_feature("Keyed", spec="s", idempotency_key="retry-me")["id"] == keyed
-
-    # Once the dependent itself is done and archived, the blocker can go too.
-    _close_archived(board, dependent)
-    assert sorted(board.purge_archived(7, now=later)) == sorted([blocker, dependent])
+    fresh = board.create_feature("After compaction", spec="s")["id"]
+    board._run("update", fresh, "--add-label", "probe")
+    assert "probe" in board.get_feature(fresh)["labels"]
+    assert _integrity(board) == "ok"
 
 
 @requires_br
 @pytest.mark.br_shape
-def test_purge_archived_caps_each_pass_oldest_first(board, tmp_path):
+def test_compact_store_leaves_the_live_store_untouched_when_the_rebuild_fails(board, tmp_path, monkeypatch):
     import time
 
-    ids = []
-    for i in range(3):
-        fid = board.create_feature(f"Old {i}", spec="s")["id"]
-        _close_archived(board, fid)
-        ids.append(fid)
-        time.sleep(0.05)  # distinct closed_at (microsecond stamps), so oldest-first is observable
-    later = time.time() + 10 * 86400
-    if not _br_supports_purge():
-        pytest.skip("br 0.1.x has no JSON dry run; the purge is a no-op there (covered above)")
-    assert board.purge_archived(7, now=later, max_batch=2) == ids[:2]
-    assert board.purge_archived(7, now=later, max_batch=2) == ids[2:]
-
-
-@requires_br
-@pytest.mark.br_shape
-def test_purge_rollback_only_cuts_the_cold_copy_while_every_card_is_still_there(board, tmp_path):
-    """The failed-delete rollback reads the real store: with the card still present the
-    pass's copy is cut back off; once the card is really gone, its copy stays."""
-    fid = board.create_feature("Rollback probe", spec="s")["id"]
-    _close_archived(board, fid)
-    cold = tmp_path / ".beads" / "archive.jsonl"
-    cold.write_text("earlier\n")
-    start = cold.stat().st_size
-    with cold.open("a") as fh:
-        fh.write('{"issue": {"id": "%s"}}\n' % fid)
-    board._rollback_cold_copy_if_all_present(str(cold), start, [fid])
-    assert cold.read_text() == "earlier\n"
-
-    with cold.open("a") as fh:
-        fh.write('{"issue": {"id": "%s"}}\n' % fid)
-    board._run("delete", fid, "--hard", "--force", "--reason", "probe")
-    board._rollback_cold_copy_if_all_present(str(cold), start, [fid])
-    assert fid in cold.read_text()
+    for i in range(2):
+        _close_archived(board, board.create_feature(f"Old {i}", spec="s")["id"])
+    jsonl = tmp_path / ".beads" / "issues.jsonl"
+    board.list_features()  # settle the jsonl export
+    before = jsonl.read_bytes()
+    monkeypatch.setattr(
+        store_mod.BeadsBoard, "_verify_rebuilt", staticmethod(lambda db, n: (_ for _ in ()).throw(BoardError("boom")))
+    )
+    assert board.compact_store(7, now=time.time() + 10 * 86400, min_cards=1) == []
+    assert jsonl.read_bytes() == before
+    assert (
+        not (tmp_path / ".beads" / "archive.jsonl").exists() or not (tmp_path / ".beads" / "archive.jsonl").read_text()
+    )
+    assert not list((tmp_path / ".beads").glob(".compact-*"))
+    assert len(board.list_features(include_archived=True)) == 2

@@ -482,8 +482,9 @@ available with `include_archived`.
 
 | Label | Help |
 |---|---|
-| Days before archived cards are deleted | Set this when old cards slow the board; archived cards closed longer ago are deleted on the next sweep after a copy is saved, or use 0 to keep every card. |
+| Days before archived cards are deleted | Set this when old cards slow the board; archived cards closed longer ago are removed in a store rebuild after a copy is saved, or use 0 to keep every card. |
 
 Default: 0 (never delete); whole days from 0 to 3650. Applies live on the next health
-sweep, at most 500 cards per sweep. Purged cards are gone from the board and from
-`include_archived`; their full records stay in `.beads/archive.jsonl`.
+sweep, which rebuilds the store once at least 50 cards are due. Removed cards are gone
+from the board and from `include_archived`; their full records stay in
+`.beads/archive.jsonl`.

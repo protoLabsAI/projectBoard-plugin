@@ -599,15 +599,20 @@ key in Settings → Maintenance; both archive controls apply live on the next he
 sweep. Lower them when Done is too long to read. `archive_after_days` uses whole
 days in Settings and on live reload, with a minimum of 1.
 
-`purge_after_days` deletes cards for good. On each health sweep, after the archive
-pass, cards that are labeled `archived` and closed more than this many days ago are
-removed from the store (`br delete --hard`), oldest first, at most 500 per sweep. Each
-card's full `br show` record is appended to `archive.jsonl` beside the beads db first,
-and that file is the only record left: `include_archived` and the board retro no longer
-see a purged card. A card that a card still on the board depends on is kept, and so is
-a card carrying an idempotency key (`idem:`), so create-or-get never mints a duplicate. `0` (the
-default) never deletes. Use it when a long closed history makes every `br` call slow:
-the store is re-read on nearly every board action, so its size is CPU on every tick.
+`purge_after_days` removes cards for good. On a health sweep, once at least 50 cards
+are labeled `archived` and closed more than this many days ago, the board rebuilds its
+store without them: it flushes the db to `issues.jsonl`, writes the kept records to a
+staging `.beads/`, rebuilds a fresh db there with `br sync --import-only --rebuild`,
+requires `PRAGMA integrity_check` to pass, appends every removed record to `archive.jsonl`
+beside the db, and swaps the new db and JSONL in by rename. It holds the process `br` lock
+throughout, and on any failure the live store is left as it was. It never uses
+`br delete`: bulk `br delete --hard` corrupted the board db on br 0.2.16 (#872). A card
+that a card still on the board depends on is kept, and so is a card carrying an
+idempotency key (`idem:`), so create-or-get never mints a duplicate. `archive.jsonl` is
+the only record of a removed card: `include_archived` and the board retro no longer see
+it. `0` (the default) never removes anything. Use it when a long closed history makes every
+`br` call slow: the store is re-read on nearly every board action, so its size is CPU on
+every tick.
 
 `task_stall_minutes` is how long a parked task — in progress with no drive behind it, waiting on a person, an unassigned slot or a name the board cannot dispatch — may sit with no activity (no comment, delivery or state change) before the health sweep flags it. The flag is one `task-stalled:` comment naming the minutes stalled, the assignee and the number of open cards that depend on it; it is written once per stall and never blocks or requeues the card. `0` turns the flag off.
 
