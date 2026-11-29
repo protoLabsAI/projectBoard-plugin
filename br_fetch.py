@@ -67,12 +67,13 @@ log = logging.getLogger("protoagent.plugins.project_board")
 # ── the pin ──────────────────────────────────────────────────────────────────────
 # The beads-rust release the plugin fetches. Moved DELIBERATELY, alongside the sha256s
 # (from the release's per-asset `.sha256` files / SHA256SUMS) and a CI matrix leg that
-# runs the real-br shape tier on exactly this version — never "latest". 0.3.2 is the
-# newest tag the plugin's store supports (the `--json` envelope normalization of
-# #138/#140 covers 0.1.x bare lists and 0.2.x+ `{"issues": […]}`; the real-br
-# integration file passes the same 18/19 on 0.2.16, 0.2.22 and 0.3.2 — the one miss
-# being the 0.1.x-quirk pin CI only runs on its 0.1.23 leg).
-BR_VERSION = "0.3.2"
+# runs the real-br shape tier on exactly this version — never "latest". 0.7.6 (fsqlite
+# 0.4.x storage) replaces 0.3.2: br 0.2.16's engine corrupted board stores under bursts of
+# writes (beads_rust#426, pb#872), fixed upstream from 0.3.0. The real-br integration
+# file passes 34/34 on 0.7.6. First open migrates a store in place (one way), and a store
+# written by br <= 0.3 can report a spurious "Sync conflict" on its first export (0.7.x
+# hashes timestamps differently); one `br sync --flush-only --force` re-baselines it.
+BR_VERSION = "0.7.6"
 BR_RELEASE_URL = (
     "https://github.com/Dicklesworthstone/beads_rust/releases/download/v{version}/br-{version}-{platform}.tar.gz"
 )
@@ -80,10 +81,10 @@ BR_RELEASE_URL = (
 # own asset names (the 0.2.x+ assets ship duplicate aliases — darwin_aarch64 ==
 # darwin_arm64, darwin_x86_64 == darwin_amd64, linux_aarch64 == linux_arm64).
 BR_SHA256: dict[str, str] = {
-    "darwin_arm64": "3c605d0423defccbc2a8b02e1aa6e1b8c2183e50afcf2e11d6cfc00fae86aa01",
-    "darwin_amd64": "ede8dd7b66aacb009b7ef78c4f0a45d7b69a09268263df9a5f9ab2876932ac32",
-    "linux_amd64": "e67c560e77e912490e44a65e3e9c13205210d171e729c5d801072ee508207288",
-    "linux_arm64": "55e6060f5ea2367629afc5413bbe262b011c5cf3f234fcfd66d70d437d77edb6",
+    "darwin_arm64": "d01a4ef66aa5cd40152fc6481b78def7b6dfefd56da1b26dd1c84b38603de6f6",
+    "darwin_amd64": "7732a5bfa954f559bf0822ada071f32416b8a46e32ad33819c07d5942b29c46e",
+    "linux_amd64": "56baae2df5e7cc6f6537e05fd5f560192a9d5ceb02659c61b10b9610b45eb3ef",
+    "linux_arm64": "22c27c037ceb9663d2d532c7974b81d2c0efbcdc48995dbff46589a1b31b2fab",
 }
 FETCH_TIMEOUT_S = 60.0
 MAX_ARCHIVE_BYTES = 64 * 1024 * 1024  # a br release tarball is ~5 MB; refuse anything absurd

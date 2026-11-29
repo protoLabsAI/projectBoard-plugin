@@ -142,8 +142,8 @@ def test_older_path_br_yields_to_the_pinned_fetch_on_a_fresh_store(tmp_path, mon
 @pytest.mark.parametrize(
     "version,store_exists,cfg",
     [
-        ("br 0.3.2", False, {}),  # the pin itself (or newer) on PATH is fine
-        ("br 0.4.0", False, {}),
+        ("br 0.7.6", False, {}),  # the pin itself (or newer) on PATH is fine
+        ("br 0.8.0", False, {}),  # newer than the pin
         ("", False, {}),  # unknown version: never a verdict
         ("br 0.2.16", True, {}),  # an existing store was made by that br — the pin would refuse it
         ("br 0.2.16", False, {"br_autofetch": False}),  # the operator turned the fetch off

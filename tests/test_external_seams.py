@@ -228,7 +228,7 @@ HOST_SEAMS: dict[str, str] = {
 MAX_UNCOVERED_HOST = 1
 
 # store.py — shells `br`. This is the strong tier: CI runs a real pinned binary across
-# a version matrix (0.1.23 / 0.2.16 / 0.3.2) with PB_REQUIRE_BR=1 so an absent binary
+# a version matrix (0.1.23 / 0.2.16 / 0.7.6) with PB_REQUIRE_BR=1 so an absent binary
 # FAILS rather than skips. #353 and #356 were both caught by adding to it.
 STORE_SEAMS: dict[str, str] = {
     "_cancel_feature": "REAL",  # #717: guarded cancellation and audit reason, real br in test_idempotent_create_717.py.
