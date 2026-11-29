@@ -493,8 +493,8 @@ def _export_differences_at(db: str) -> int | None:
             }
         finally:
             con.close()
-    except (OSError, ValueError, KeyError, sqlite3.Error):
-        return None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, sqlite3.Error):
+        return None  # unreadable, or a line that isn't a card object: no verdict, nothing forced
     ahead = 0
     for fid, (status, title, stamp) in on_disk.items():
         mine = in_db.get(fid)

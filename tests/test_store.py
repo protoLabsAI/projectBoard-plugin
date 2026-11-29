@@ -5672,6 +5672,9 @@ def test_export_differences_counts_only_what_a_forced_export_would_lose(tmp_path
 
 def test_export_differences_is_none_when_a_side_cannot_be_read(tmp_path):
     assert store._export_differences_at(str(tmp_path / "missing.db")) is None
+    db = _export_store(tmp_path, [("a", "open", "A", _T1)], [])
+    (tmp_path / ".beads" / "issues.jsonl").write_text("[1, 2]\n")  # valid JSON, not a card
+    assert store._export_differences_at(db) is None
 
 
 def _export_board(make_board, tmp_path, db):
