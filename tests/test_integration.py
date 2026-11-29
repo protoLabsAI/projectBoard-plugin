@@ -942,8 +942,42 @@ def test_compact_store_leaves_the_live_store_untouched_when_the_rebuild_fails(bo
     )
     assert board.compact_store(7, now=time.time() + 10 * 86400, min_cards=1) == []
     assert jsonl.read_bytes() == before
+    assert board._compact_failed_at is not None  # backoff armed: the next sweep won't retry at once
     assert (
         not (tmp_path / ".beads" / "archive.jsonl").exists() or not (tmp_path / ".beads" / "archive.jsonl").read_text()
     )
     assert not list((tmp_path / ".beads").glob(".compact-*"))
     assert len(board.list_features(include_archived=True)) == 2
+
+
+@requires_br
+@pytest.mark.br_shape
+def test_compact_store_restores_the_whole_live_set_when_the_swap_fails_part_way(board, tmp_path, monkeypatch):
+    """The db rename lands, the jsonl rename fails: the old db, its WAL/SHM and the old
+    jsonl all come back, and the board still reads every card."""
+    import time
+
+    if _br_version().startswith("0.1."):
+        pytest.skip("br 0.1.x: the rebuild is refused before the swap")
+    ids = []
+    for i in range(2):
+        fid = board.create_feature(f"Old {i}", spec="s")["id"]
+        _close_archived(board, fid)
+        ids.append(fid)
+    board.list_features()
+    jsonl = tmp_path / ".beads" / "issues.jsonl"
+    before = jsonl.read_bytes()
+    real_replace = os.replace
+
+    def flaky_replace(src, dst):
+        if str(src).endswith("issues.jsonl") and ".compact-" in str(src) and str(dst) == str(jsonl):
+            raise OSError("disk full")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(store_mod.os, "replace", flaky_replace)
+    assert board.compact_store(7, now=time.time() + 10 * 86400, min_cards=1) == []
+    monkeypatch.setattr(store_mod.os, "replace", real_replace)
+    assert jsonl.read_bytes() == before
+    assert _integrity(board) == "ok"
+    assert set(ids) <= {f["id"] for f in board.list_features(include_archived=True)}
+    assert not list((tmp_path / ".beads").glob("*.compact-old"))
