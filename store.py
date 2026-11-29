@@ -439,28 +439,19 @@ ARCHIVE_AFTER_DAYS_DEFAULT = 7.0
 # the newest N terminal cards live. This is the default the loop will pass; the store
 # method's own default stays 0 (no cap), so a caller that does not ask gets age-only.
 ARCHIVE_KEEP_DONE_DEFAULT = 100
-# The purge: archival only adds a label, so the store kept every card it ever
-# closed, and every `br` read and write paid for all of them (a 25 MB issues.jsonl of
-# which 99% was archived cards, re-read ~once a second). `purge_archived` removes cards
-# that are archived AND closed longer than `purge_after_days` from the store for good,
-# after appending each one's full `br show` record to a cold `archive.jsonl` beside the
-# beads db. 0 (the default) keeps everything. A card another live card depends on is
-# never purged. At most PURGE_BATCH_MAX cards per sweep keeps one pass bounded.
+# The purge: archival only adds a label, so the store kept every card it ever closed, and
+# every `br` read and write paid for all of them (one board: a 25 MB issues.jsonl, 99%
+# archived cards, re-read about once a second). `compact_store` removes cards that are
+# archived AND closed longer than `purge_after_days` by REBUILDING the store from a trimmed
+# issues.jsonl, never with `br delete`: bulk `br delete --hard` corrupted the board db
+# (br 0.2.16, "Rowid out of order") and took ~1 min per 100 cards (#872). Each removed
+# record goes to a cold `archive.jsonl` beside the db first. 0 (the default) keeps
+# everything. A rebuild runs only once COMPACT_MIN_CARDS cards are due, so a busy board
+# rebuilds about once a day, not every sweep.
 PURGE_AFTER_DAYS_DEFAULT = 0
-PURGE_BATCH_MAX = 500
 PURGE_COLD_FILE = "archive.jsonl"
-
-
-def _truncate_quietly(path: str, size: int) -> None:
-    """Cut ``path`` back to ``size`` bytes, the purge's cold-copy rollback; never raises."""
-    try:
-        with open(path, "r+b") as fh:
-            fh.truncate(size)
-    except OSError:
-        log.warning("[project_board] purge pass: could not roll back %s to %d bytes", path, size)
-
-
-_PURGE_UNSUPPORTED_LOGGED = False  # one warning per process on a br without a JSON dry run
+COMPACT_MIN_CARDS = 50
+_NEVER_USED = re.compile(r"^Page \d+: never used$")
 # A feature others build *on*: dependents gate on its MERGE, never its review (vs a
 # non-foundation blocker, which can release dependents at in_review under dep_gate:
 # review). Inert under the default dep_gate: merge (then every blocker gates on merge).
@@ -5213,168 +5204,197 @@ class BeadsBoard:
                 log.warning("[project_board] archive pass: labeling %s failed (skipped this sweep)", fid)
         return archived
 
-    # ── purge: remove long-archived cards from the store, keep a cold copy ──
+    # ── compaction: rebuild the store without long-archived cards (#872) ──────
     def _cold_archive_path(self) -> str:
-        """``archive.jsonl`` beside the beads db: next to an explicit ``db``, else in the
-        repo's own ``.beads/`` (where cwd-discovery pins ``br``, see _ensure_workspace)."""
-        beads_dir = os.path.dirname(os.path.abspath(self.db)) if self.db else os.path.join(self.repo or ".", ".beads")
-        return os.path.join(beads_dir, PURGE_COLD_FILE)
+        """``archive.jsonl`` beside the board db (the repo's ``.beads/`` if unresolved)."""
+        db = self._store_db_path()
+        return os.path.join(os.path.dirname(db) if db else os.path.join(self.repo or ".", ".beads"), PURGE_COLD_FILE)
 
-    def _delete_ids(self, ids: list[str], *, reason: str, dry_run: bool) -> dict:
-        """One ``br delete --hard`` over ``ids`` (via ``--from-file``, so no argv limit).
-        Never ``--force``/``--cascade``: with a dependent outside the set, ``br`` refuses
-        the whole batch and answers with a preview naming ``blocked_dependents``."""
-        import tempfile
-
-        fd, path = tempfile.mkstemp(prefix="board-purge-", suffix=".txt")
+    def _store_db_path(self) -> str | None:
+        """The db file `br` uses for this board: the explicit ``db``, else the single
+        ``*.db`` in the repo's ``.beads/`` (cwd discovery, see _ensure_workspace). None
+        when that is ambiguous, so compaction never rebuilds a guessed file."""
+        if self.db:
+            return os.path.abspath(self.db if os.path.isabs(self.db) else os.path.join(self.repo or ".", self.db))
+        beads = os.path.join(self.repo or ".", ".beads")
         try:
-            with os.fdopen(fd, "w") as fh:
-                fh.write("\n".join(ids) + "\n")
-            args = ["delete", "--hard", "--from-file", path, "--reason", reason]
-            if dry_run:
-                args.append("--dry-run")
-            result = self._run(*args, want_json=True)
-        finally:
-            with contextlib.suppress(OSError):
-                os.unlink(path)
-        return result if isinstance(result, dict) else {}
+            dbs = [n for n in os.listdir(beads) if n.endswith(".db")]
+        except OSError:
+            return None
+        return os.path.abspath(os.path.join(beads, dbs[0])) if len(dbs) == 1 else None
 
-    def purge_archived(
+    @staticmethod
+    def _compaction_plan(rows: list[dict], cutoff: float) -> tuple[set[str], set[str]]:
+        """``(remove, keep)`` ids. Removable: closed, labeled ``archived``, closed before
+        ``cutoff``, no ``idem:`` key (create-or-get finds cards by it). Kept: everything
+        else, plus every card a kept card depends on, transitively, so no live edge points
+        at a missing card. A removed card's own edges go with it."""
+        by_id = {r["id"]: r for r in rows}
+        remove: set[str] = set()
+        for r in rows:
+            labels = r.get("labels") or []
+            if r.get("status") != "closed" or LABEL_ARCHIVED not in labels:
+                continue
+            if any(str(lbl).startswith(LABEL_IDEM_PREFIX) for lbl in labels):
+                continue
+            ts = _parse_closed_at(r.get("closed_at"))
+            if ts is not None and ts <= cutoff:
+                remove.add(r["id"])
+        keep = set(by_id) - remove
+        stack = list(keep)
+        while stack:
+            for dep in by_id[stack.pop()].get("dependencies") or []:
+                dep_id = dep.get("depends_on_id") if isinstance(dep, dict) else None
+                if dep_id in remove:
+                    remove.discard(dep_id)
+                    keep.add(dep_id)
+                    stack.append(dep_id)
+        return remove, keep
+
+    def compact_store(
         self,
         purge_after_days: float = PURGE_AFTER_DAYS_DEFAULT,
         now: float | None = None,
         *,
-        max_batch: int = PURGE_BATCH_MAX,
+        min_cards: int = COMPACT_MIN_CARDS,
     ) -> list[str]:
-        """Delete from the store every terminal card labeled ``archived`` whose
-        ``closed_at`` is older than ``purge_after_days``, oldest first, at most
-        ``max_batch`` per call; returns the ids purged. ``purge_after_days <= 0`` is off.
+        """Remove every archived card closed more than ``purge_after_days`` ago from the
+        store by rebuilding it, and return the removed ids (oldest first); [] when off,
+        below ``min_cards`` due, or on any failure (the live store is then untouched).
 
-        Before anything is deleted, each card's full ``br show`` record (comments and
-        dependencies included) is appended as one JSON line to the cold archive
-        (``_cold_archive_path``). That file is the only record left afterwards:
-        ``include_archived`` no longer returns a purged card, so history-spanning reads
-        (board_retro) cover the purge window, not all time.
-
-        A card that a card outside the purge set depends on is kept, so no live card is
-        left pointing at a missing blocker. Fails closed: if the dependency check, the
-        cold write, or the delete itself does not come back clean, nothing (more) is
-        deleted this pass and the next sweep tries again."""
+        Holds the process-wide `br` lock for the whole operation, so no `br` call in this
+        process overlaps it. Steps: flush the db to issues.jsonl; plan from the jsonl; write
+        the kept records to a staging ``.beads/`` beside the db; ``br init`` + ``br sync
+        --import-only --rebuild`` there; require ``PRAGMA integrity_check`` = ok and the
+        kept count; append every removed record, verbatim, to the cold archive; then swap
+        the staged db and jsonl in by rename (the live db's WAL and SHM are moved aside
+        first, and back if the swap fails). Removed cards leave ``include_archived`` and
+        the retro; the cold archive is their only record."""
         if not purge_after_days or purge_after_days <= 0:
             return []
+        db = self._store_db_path()
+        if not db or not os.path.exists(db):
+            log.warning("[project_board] compaction skipped: can't resolve the board db file")
+            return []
+        beads = os.path.dirname(db)
+        jsonl = os.path.join(beads, "issues.jsonl")
         cutoff = (time.time() if now is None else now) - float(purge_after_days) * 86400.0
-        type_args: list[str] = []
-        for itype in PULLABLE_ISSUE_TYPES:
-            type_args += ["--type", itype]
-        rows = self._run("list", *type_args, "--status", "closed", "--limit", "0", want_json=True) or []
-        if not isinstance(rows, list):
-            raise BoardError("`br list` returned an invalid listing for the purge pass")
-        aged: list[tuple[float, str]] = []
-        for r in rows:
-            labels = (r.get("labels") or []) if isinstance(r, dict) else []
-            if not isinstance(r, dict) or not r.get("id") or LABEL_ARCHIVED not in labels:
-                continue
-            # A card carrying an idempotency key stays: create-or-get finds an existing card
-            # by that label, so purging it would let a retried create mint a duplicate.
-            if any(str(lbl).startswith(LABEL_IDEM_PREFIX) for lbl in labels):
-                continue
-            if self.board_state(r) not in _TERMINAL_STATES:
-                continue
-            ts = _parse_closed_at(r.get("closed_at"))
-            if ts is not None and ts <= cutoff:
-                aged.append((ts, r["id"]))
-        aged.sort()
-        ids = [fid for _ts, fid in aged[: max(0, int(max_batch))]]
-        if not ids:
-            return []
-        reason = f"purged: archived and closed over {purge_after_days:g} days"
-        # Drop every candidate a card outside the set still depends on. br 0.1.x prints
-        # its dry run as text, so the dependency check can't be read: purge nothing there.
-        try:
-            preview = self._delete_ids(ids, reason=reason, dry_run=True)
-        except BoardError as exc:
-            if "non-JSON" not in str(exc):
-                raise
-            global _PURGE_UNSUPPORTED_LOGGED
-            if not _PURGE_UNSUPPORTED_LOGGED:
-                _PURGE_UNSUPPORTED_LOGGED = True
-                log.warning(
-                    "[project_board] purge_after_days is set but this br prints `delete --dry-run` "
-                    "as text (br 0.1.x), so the dependency check can't run; nothing is purged. "
-                    "Upgrade br to %s.",
-                    br_fetch.BR_VERSION,
-                )
-            return []
-        blocked = [str(x) for x in preview.get("blocked_dependents") or [] if x]
-        if blocked:
-            keep: set[str] = set()
-            for start in range(0, len(blocked), _SHOW_BATCH):
-                batch = self._run("show", *blocked[start : start + _SHOW_BATCH], want_json=True) or []
-                for dep_row in batch if isinstance(batch, list) else [batch]:
-                    if not isinstance(dep_row, dict):
-                        continue
-                    for dep in dep_row.get("dependencies") or []:
-                        if isinstance(dep, dict) and dep.get("id"):
-                            keep.add(str(dep["id"]))
-            ids = [fid for fid in ids if fid not in keep]
-            if not ids:
-                return []
-            again = self._delete_ids(ids, reason=reason, dry_run=True)
-            if again.get("blocked_dependents"):
-                log.warning(
-                    "[project_board] purge pass: %d card(s) still have live dependents after the "
-                    "dependency check; purging nothing this sweep",
-                    len(again.get("blocked_dependents") or []),
-                )
-                return []
-        # Cold copy first: a card is deleted only once its full record is on disk.
-        records: list[dict] = []
-        for start in range(0, len(ids), _SHOW_BATCH):
-            batch = self._run("show", *ids[start : start + _SHOW_BATCH], want_json=True) or []
-            records.extend(r for r in (batch if isinstance(batch, list) else [batch]) if isinstance(r, dict))
-        by_id = {r.get("id"): r for r in records}
-        ids = [fid for fid in ids if fid in by_id]  # never delete a card we could not copy
-        if not ids:
-            return []
-        stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        cold = self._cold_archive_path()
-        with open(cold, "a", encoding="utf-8") as fh:
-            start = fh.tell()
-            for fid in ids:
-                fh.write(json.dumps({"purged_at": stamp, "issue": by_id[fid]}, ensure_ascii=False) + "\n")
-        try:
-            result = self._delete_ids(ids, reason=reason, dry_run=False)
-        except BaseException:
-            # A timed-out or garbled delete may still have landed: cut this pass's copies
-            # back off only when the store proves every card is still there.
-            self._rollback_cold_copy_if_all_present(cold, start, ids)
-            raise
-        gone = {str(x) for x in result.get("deleted") or [] if x}
-        deleted = [fid for fid in ids if fid in gone]  # oldest first, as selected (br reorders)
-        if not deleted:
-            self._rollback_cold_copy_if_all_present(cold, start, ids)
-            log.warning("[project_board] purge pass: `br delete` reported no deletions (%s)", sorted(result)[:5])
-        return deleted
-
-    def _rollback_cold_copy_if_all_present(self, cold: str, start: int, ids: list[str]) -> None:
-        """Undo this pass's cold copies, so a retried card is not copied twice, but ONLY
-        when a fresh read shows every one of ``ids`` still in the store. If the read fails
-        or any card is gone, the copies stay: a duplicate line is harmless, a lost record
-        is not."""
-        try:
-            rows = self._run("list", "--status", "closed", "--limit", "0", want_json=True) or []
-            present = {r.get("id") for r in rows if isinstance(r, dict)} if isinstance(rows, list) else set()
-        except Exception:  # noqa: BLE001 — unknown store state: keep the copies
-            log.warning("[project_board] purge pass: could not re-read the store; keeping the cold copies")
-            return
-        if all(fid in present for fid in ids):
-            _truncate_quietly(cold, start)
-        else:
-            log.warning(
-                "[project_board] purge pass: `br delete` failed but some cards are gone; "
-                "keeping their cold copies in %s",
-                cold,
+        with _br_lock():
+            flush = _run_br_process(
+                [BR, "sync", "--flush-only", "--db", db, "--actor", self.actor], cwd=beads, args=("sync",)
             )
+            if flush.returncode != 0 or not os.path.exists(jsonl):
+                log.warning(
+                    "[project_board] compaction skipped: `br sync --flush-only` failed: %s", (flush.stderr or "")[:200]
+                )
+                return []
+            lines: list[str] = []
+            rows: list[dict] = []
+            with open(jsonl, encoding="utf-8") as fh:
+                for line in fh:
+                    if line.strip():
+                        lines.append(line.rstrip("\n"))
+                        rows.append(json.loads(line))
+            remove, keep = self._compaction_plan(rows, cutoff)
+            if len(remove) < max(1, int(min_cards)):
+                return []
+            prefix = self._issue_prefix(db)
+            if not prefix:
+                log.warning("[project_board] compaction skipped: no issue_prefix in %s", db)
+                return []
+            stage = os.path.join(beads, f".compact-{os.getpid()}-{int(time.time())}")
+            stage_beads = os.path.join(stage, ".beads")
+            stage_db = os.path.join(stage_beads, os.path.basename(db))
+            cold = os.path.join(beads, PURGE_COLD_FILE)
+            cold_start = None
+            aside: list[tuple[str, str]] = []
+            try:
+                os.makedirs(stage_beads)
+                with open(os.path.join(stage_beads, "issues.jsonl"), "w", encoding="utf-8") as fh:
+                    for row, line in zip(rows, lines):
+                        if row["id"] in keep:
+                            fh.write(line + "\n")
+                for cmd in (
+                    [BR, "init", "--prefix", prefix, "--db", stage_db, "--actor", self.actor],
+                    [BR, "sync", "--import-only", "--rebuild", "--db", stage_db, "--actor", self.actor],
+                ):
+                    proc = _run_br_process(cmd, cwd=stage, args=(cmd[1],))
+                    if proc.returncode != 0:
+                        raise BoardError(f"`br {cmd[1]}` failed in the staging store: {(proc.stderr or '')[:200]}")
+                self._verify_rebuilt(stage_db, len(keep))
+                with open(cold, "a", encoding="utf-8") as fh:
+                    cold_start = fh.tell()
+                    for row, line in zip(rows, lines):
+                        if row["id"] in remove:
+                            fh.write(line + "\n")
+                for suffix in ("-wal", "-shm"):
+                    if os.path.exists(db + suffix):
+                        os.replace(db + suffix, db + suffix + ".compact-old")
+                        aside.append((db + suffix + ".compact-old", db + suffix))
+                os.replace(stage_db, db)
+                os.replace(os.path.join(stage_beads, "issues.jsonl"), jsonl)
+            except Exception:
+                for moved, original in aside:
+                    with contextlib.suppress(OSError):
+                        os.replace(moved, original)
+                if cold_start is not None:
+                    with contextlib.suppress(OSError), open(cold, "r+b") as fh:
+                        fh.truncate(cold_start)
+                log.warning("[project_board] compaction failed; the live store is untouched", exc_info=True)
+                return []
+            finally:
+                shutil.rmtree(stage, ignore_errors=True)
+            for moved, _original in aside:
+                with contextlib.suppress(OSError):
+                    os.unlink(moved)
+        work_snapshot.mark_stale()
+        with contextlib.suppress(Exception):
+            from . import read_cache
+
+            read_cache.note_shared_write()
+        order = {r["id"]: (_parse_closed_at(r.get("closed_at")) or 0.0) for r in rows}
+        return sorted(remove, key=lambda fid: (order[fid], fid))
+
+    @staticmethod
+    def _issue_prefix(db: str) -> str:
+        import sqlite3
+
+        try:
+            con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+            try:
+                row = con.execute("select value from config where key = 'issue_prefix'").fetchone()
+            finally:
+                con.close()
+        except sqlite3.Error:
+            return ""
+        return str(row[0]) if row and row[0] else ""
+
+    @staticmethod
+    def _verify_rebuilt(db: str, expected: int) -> None:
+        """The staged db must pass ``integrity_check`` and hold exactly the kept records,
+        with its WAL checkpointed into the file so the rename carries everything."""
+        import sqlite3
+
+        con = sqlite3.connect(db)
+        try:
+            con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            report = [str(r[0]) for r in con.execute("PRAGMA integrity_check(1000)").fetchall()]
+            count = con.execute("select count(*) from issues").fetchone()[0]
+        finally:
+            con.close()
+        # `br`'s engine leaves unused pages out of the freelist ("Page N: never used"):
+        # wasted space, no data at risk, and br 0.1.x does it even in a brand-new db.
+        # Anything else (a row out of order, a missing index entry) is corruption.
+        lines = [ln for r in report for ln in r.splitlines() if ln.strip()]
+        problems = [ln for ln in lines if ln != "ok" and ln != "*** in database main ***" and not _NEVER_USED.match(ln)]
+        if not lines or problems:
+            raise BoardError(f"rebuilt store failed integrity_check: {problems[:3] or report[:3]}")
+        if count != expected:
+            raise BoardError(f"rebuilt store holds {count} issue(s), expected {expected}")
+        for suffix in ("-wal", "-shm"):
+            with contextlib.suppress(OSError):
+                if os.path.exists(db + suffix) and os.path.getsize(db + suffix) == 0:
+                    os.unlink(db + suffix)
 
     def _work_location_hold_reason(self, fid: str, reason: str, feature: dict) -> str:
         try:

@@ -1337,24 +1337,25 @@ class ReconcileMixin(WorktreeCleanup):
             raise
         except Exception:  # noqa: BLE001
             log.warning("[project_board] sweep archive pass failed", exc_info=True)
-        # (c2) the purge: archived cards past `purge_after_days` leave the store,
-        # so every `br` read and write stops paying for the whole closed history. Off at 0.
+        # (c2) the compaction (#872): archived cards past `purge_after_days` leave the
+        # store in a rebuild once enough are due, so every `br` read and write stops paying
+        # for the whole closed history. Off at 0. Holds the process `br` lock while it runs.
         if self.purge_after_days > 0:
             try:
                 purged = await step(
-                    "purge",
-                    asyncio.to_thread(store.purge_archived, self.purge_after_days),
+                    "compact",
+                    asyncio.to_thread(store.compact_store, self.purge_after_days),
                 )
                 if purged:
                     log.info(
-                        "[project_board] sweep: purged %d archived card(s) (cold copy in %s)",
+                        "[project_board] sweep: compacted the store, removed %d archived card(s) (cold copy in %s)",
                         len(purged),
                         store._cold_archive_path(),
                     )
             except store_mod.BoardTimeout:
                 raise
             except Exception:  # noqa: BLE001
-                log.warning("[project_board] sweep purge pass failed", exc_info=True)
+                log.warning("[project_board] sweep compaction failed", exc_info=True)
         # (d) the host's <working_state> snapshot, LAST, so it carries this sweep's own
         # reconciles and unblocks. Published first, as it used to be, it showed a card the
         # sweep had just moved in the state it had left, for a whole interval (#401). The
