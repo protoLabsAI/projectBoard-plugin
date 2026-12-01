@@ -3353,6 +3353,14 @@ class DriveMixin(HostDiskMixin):
                     return
                 except (worktree.NoChangesError, worktree.WorktreeError) as exc:
                     fix_findings = findings_capture[0] if findings_capture else ""
+                    # #879: an EXTERNAL-bounce round (#653) is triggered by the card's
+                    # `ext-review-bounced:<head>` stamp, not by in-loop findings, and its block
+                    # reason must keep leading with the #653 operator marker. Its empty prompt
+                    # findings still reach the friction detail below; only the reason note skips it.
+                    round_head = round_start[: store_mod.SHORT_SHA_LEN] if round_start else ""
+                    external_bounce_round = bool(round_head) and (
+                        f"{store_mod.LABEL_EXTERNAL_REVIEW_BOUNCED_PREFIX}{round_head}" in (feature.get("labels") or [])
+                    )
                     missing_findings_note = (
                         "fix round dispatched without review findings (lost on restart?) — "
                         if isinstance(exc, worktree.NoChangesError) and missing_review_findings
@@ -3361,6 +3369,7 @@ class DriveMixin(HostDiskMixin):
                             if isinstance(exc, worktree.NoChangesError)
                             and feature.get("pr_url")
                             and not fix_findings.strip()
+                            and not external_bounce_round
                             else ""
                         )
                     )

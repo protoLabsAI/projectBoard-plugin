@@ -86,3 +86,33 @@ def test_no_change_requires_a_marker_line_with_a_reason(reply):
 
 def test_no_change_reason_is_bounded():
     assert _coder_no_change_reason("preamble\n  NO-CHANGE-NEEDED: " + "x" * 2000) == "x" * 1500
+
+
+async def test_external_bounce_keeps_its_operator_marker_first_but_friction_shows_empty_findings(monkeypatch, ledger):
+    """#653's external-bounce block reason must still LEAD with its operator marker (the
+    unblock audit and drawer key off it); the empty-findings evidence goes to friction."""
+    from project_board import coder_seam
+    from project_board.loop._common import EXTERNAL_FINDING_DECLINED_REASON
+
+    from test_external_nocommit_653 import DECLINE, STAMP, _fix_round_feature, _run_fix_round
+    from project_board.store import LABEL_IN_REVIEW
+
+    async def _dispatch(c, wt, prompt, *, timeout=None, env_passthrough=()):
+        coder_seam.progress_tool("bd-1", 1, {"phase": "start", "name": "Read", "id": "t1", "input": {}})
+        return DECLINE
+
+    async def _open_pr(*_a, **_kw):
+        raise AssertionError("no PR push on a declined round")
+
+    store = _EscalatingStore(tiers=["smart", "top"])
+    await _run_fix_round(
+        monkeypatch,
+        feature=_fix_round_feature(labels=[LABEL_IN_REVIEW, STAMP, "blocked"]),
+        dispatch=_dispatch,
+        open_pr=_open_pr,
+        store=store,
+    )
+    blocked = [c for c in store.calls if c[0] == "flag_blocked"]
+    assert blocked[0][2].startswith(EXTERNAL_FINDING_DECLINED_REASON)
+    assert "no findings or CI failure in the prompt" in ledger.rows[0]["detail"]
+    assert "made no commit" in ledger.rows[0]["detail"]
