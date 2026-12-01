@@ -152,20 +152,27 @@ def test_summarize_empty_board_is_zeroed_not_divide_by_zero():
 
 @pytest.mark.parametrize("actor", [None, "session ruff-chat", "board-loop", "unknown"])
 @pytest.mark.parametrize("context", ["", '\nwork-location context: {"path": "/tmp/work"}'])
-@pytest.mark.parametrize("reason,classes", [
-    ("Needs operator decision\nAwaiting approval", []),
-    ("CoderTimeout\nThe worker timed out", ["coder timeout"]),
-])
+@pytest.mark.parametrize(
+    "reason,classes",
+    [
+        ("Needs operator decision\nAwaiting approval", []),
+        ("CoderTimeout\nThe worker timed out", ["coder timeout"]),
+    ],
+)
 def test_blocked_actor_metadata_does_not_pollute_retro(actor, context, reason, classes):
     text = f"blocked: {reason}{context}"
     if actor is not None:
         text = _actor_comment(text, actor)
-    digest = summarize([{
-        "id": "bd-actor",
-        "title": "Waiting",
-        "status": "open",
-        "comments": [_c("blocked: older reason"), _c(text)],
-    }])
+    digest = summarize(
+        [
+            {
+                "id": "bd-actor",
+                "title": "Waiting",
+                "status": "open",
+                "comments": [_c("blocked: older reason"), _c(text)],
+            }
+        ]
+    )
     mined = digest["features"][0]
     assert mined["blocked_reason"] == reason + context
     assert mined["outcomes"] == [reason + context]
@@ -173,6 +180,4 @@ def test_blocked_actor_metadata_does_not_pollute_retro(actor, context, reason, c
     assert digest["blocked_features"] == [
         {"id": "bd-actor", "title": "Waiting", "reason": reason + context},
     ]
-    assert digest["recurring_classes"] == [
-        {"class": name, "count": 1, "example": reason + context} for name in classes
-    ]
+    assert digest["recurring_classes"] == [{"class": name, "count": 1, "example": reason + context} for name in classes]
