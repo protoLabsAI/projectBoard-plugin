@@ -918,6 +918,15 @@ def _coder_refusal(result: str, *, limit: int = 1500) -> str:
     return _collapse_ws(para)[:limit]
 
 
+_NO_CHANGE_NEEDED_RE = re.compile(r"^[ \t]*NO-CHANGE-NEEDED:[ \t]*([^\r\n]*)", re.MULTILINE)
+
+
+def _coder_no_change_reason(result: str, *, limit: int = 1500) -> str:
+    """A line-starting explicit no-change judgment; ordinary prose is not a verdict."""
+    match = _NO_CHANGE_NEEDED_RE.search(str(result or ""))
+    return _collapse_ws(match.group(1))[:limit] if match else ""
+
+
 def _blocked_on_label(refusal: str) -> str:
     """The ``BLOCKED-ON-<WORD>`` token (no colon) from a refusal line, for the friction
     summary (#667). ``"BLOCKED-ON"`` if the token can't be isolated — the summary stays
@@ -2628,6 +2637,7 @@ __all__ = [
     "_declined_coder_reason",
     "_collapse_ws",
     "_coder_refusal",
+    "_coder_no_change_reason",
     "_blocked_on_label",
     "_coder_reply_tail",
     "EXTERNAL_FINDING_DECLINED_REASON",
