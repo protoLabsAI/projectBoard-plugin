@@ -204,7 +204,10 @@ def test_reason_only_repost_keeps_the_condition(make_board, monkeypatch):
     assert r.status_code == 200
     f = board.get_feature("bd-1")
     assert f["merge_hold_until_specs"] == [SPEC] and f["merge_hold_reason"] == "after o/r#31 and QA"
-    assert board._run.comments()[-1] == "merge-hold updated: reason 'after o/r#31' → 'after o/r#31 and QA'\nactor: board-loop"
+    assert (
+        board._run.comments()[-1]
+        == "merge-hold updated: reason 'after o/r#31' → 'after o/r#31 and QA'\nactor: board-loop"
+    )
     assert len(board._run.comments()) == n + 1
 
 
