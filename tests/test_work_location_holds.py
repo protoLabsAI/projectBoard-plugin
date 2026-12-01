@@ -116,7 +116,7 @@ def test_remote_url_or_verification_failure_is_not_pushed(hold, pushed):
 def test_ordinary_prose_unchanged(hold, reason):
     _, set_hold, bead, _, _ = hold
     set_hold(reason)
-    assert bead["comments"][-1]["text"].endswith(reason)
+    assert bead["comments"][-1]["text"].endswith(reason + "\nactor: board-loop")
     assert "work-location context" not in bead["comments"][-1]["text"]
 
 
@@ -209,7 +209,7 @@ def test_loop_failure_diagnostics_block_without_location(hold_board, reason):
     loop = BoardLoop({})
     result = loop._flag_blocked(b, "bd-1", reason, category="terminal", friction=False)
     assert result["blocked"]
-    assert bead["comments"][-1]["text"] == f"blocked: {reason}"
+    assert bead["comments"][-1]["text"] == f"blocked: {reason}\nactor: board-loop"
     assert [c[0] for c in calls] == ["show", "comments", "update", "show"]
 
 
@@ -247,5 +247,5 @@ async def test_merged_gate_hash_failure_reaches_real_store_block(hold_board, mon
     monkeypatch.setattr(loop, "_run_local_gate", _aret(failure))
     assert await loop._verify_merged_state(b, b.get_feature("bd-1"), "pr", "/repo") is True
     assert b.get_feature("bd-1")["blocked"]
-    assert bead["comments"][-1]["text"].endswith(failure)
+    assert bead["comments"][-1]["text"].endswith(failure + "\nactor: board-loop")
     assert "budget:merged-verify:1" in bead["labels"]

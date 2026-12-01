@@ -292,7 +292,7 @@ class _RouteStore:
     def get_feature(self, fid):
         return _review_blocked(fid)
 
-    def clear_blocked(self, fid):
+    def clear_blocked(self, fid, *, audit_actor="board-loop"):
         return {"id": fid, "board_state": "in_review"}
 
 

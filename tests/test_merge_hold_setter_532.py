@@ -181,20 +181,26 @@ def test_each_set_and_release_writes_exactly_one_comment(make_board):
     fake = board._run
 
     board.set_merge_hold("bd-1", "QA by hand")
-    assert fake.comments_for("bd-1") == ["merge-hold set: QA by hand"]
+    assert fake.comments_for("bd-1") == ["merge-hold set: QA by hand\nactor: board-loop"]
     assert fake.count("update") == 1
 
     # repeat set is a no-op: no duplicate label write, no second comment
     board.set_merge_hold("bd-1", "QA by hand again")
-    assert fake.comments_for("bd-1") == ["merge-hold set: QA by hand"]
+    assert fake.comments_for("bd-1") == ["merge-hold set: QA by hand\nactor: board-loop"]
     assert fake.count("update") == 1
 
     board.release_merge_hold("bd-1")
-    assert fake.comments_for("bd-1") == ["merge-hold set: QA by hand", "merge-hold released"]
+    assert fake.comments_for("bd-1") == [
+        "merge-hold set: QA by hand\nactor: board-loop",
+        "merge-hold released\nactor: board-loop",
+    ]
 
     # repeat release is likewise idempotent — no second "released" comment
     board.release_merge_hold("bd-1")
-    assert fake.comments_for("bd-1") == ["merge-hold set: QA by hand", "merge-hold released"]
+    assert fake.comments_for("bd-1") == [
+        "merge-hold set: QA by hand\nactor: board-loop",
+        "merge-hold released\nactor: board-loop",
+    ]
 
 
 # ── r4: board_release_merge_hold removes the label; merge_hold reads false ──────────
@@ -280,16 +286,16 @@ def test_http_merge_hold_post_then_delete_round_trips(make_board, monkeypatch):
     assert r.status_code == 200
     body = r.json()
     assert body["merge_hold"] is True and store.LABEL_MERGE_HOLD in body["labels"]
-    assert board._run.comments_for("bd-1") == ["merge-hold set: QA by hand"]
+    assert board._run.comments_for("bd-1") == ["merge-hold set: QA by hand\nactor: board-loop"]
 
     # idempotent over HTTP: a second POST writes no second audit comment
     assert c.post(base, json={"reason": "again"}).json()["merge_hold"] is True
-    assert board._run.comments_for("bd-1") == ["merge-hold set: QA by hand"]
+    assert board._run.comments_for("bd-1") == ["merge-hold set: QA by hand\nactor: board-loop"]
 
     d = c.delete(base)
     assert d.status_code == 200
     assert d.json()["merge_hold"] is False and store.LABEL_MERGE_HOLD not in d.json()["labels"]
-    assert board._run.comments_for("bd-1")[-1] == "merge-hold released"
+    assert board._run.comments_for("bd-1")[-1] == "merge-hold released\nactor: board-loop"
 
 
 def test_http_merge_hold_refuses_a_terminal_card(make_board, monkeypatch):

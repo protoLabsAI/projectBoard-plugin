@@ -282,7 +282,7 @@ def test_board_block_feature_flags_blocked_and_comments_reason(make_board, monke
     assert "blocked-class:terminal" in update
     # the reason rides through as an auditable comment on the bead.
     (comment,) = br.cmds("comments")
-    assert comment == ("comments", "add", "bd-1", "blocked: waiting on bd-0")
+    assert comment == ("comments", "add", "bd-1", "blocked: waiting on bd-0\nactor: unknown")
 
 
 def test_board_block_feature_strips_wrapping_quotes_from_reason(make_board, monkeypatch):
@@ -291,7 +291,7 @@ def test_board_block_feature_strips_wrapping_quotes_from_reason(make_board, monk
     _get_tool("board_block_feature").invoke({"feature_id": "bd-1", "reason": '"waiting on bd-0"', "owner": "operator"})
 
     (comment,) = br.cmds("comments")
-    assert comment == ("comments", "add", "bd-1", "blocked: waiting on bd-0")
+    assert comment == ("comments", "add", "bd-1", "blocked: waiting on bd-0\nactor: unknown")
 
 
 # ── board_unblock_feature → store.clear_blocked ─────────────────────────────────────
@@ -1058,14 +1058,17 @@ def test_worktree_hold_tools_round_trip(worktree_hold_board):
     detail = json.loads(_get_tool("board_get_feature").invoke({"feature_id": "bd-1"}))
     assert detail["worktree_hold"] is True
     assert detail["merge_hold"] is True
-    assert fake.bead["comments"] == ["worktree-hold set: squashing by hand"]
+    assert fake.bead["comments"] == ["worktree-hold set: squashing by hand\nactor: unknown"]
     for _ in range(2):
         out = _get_tool("board_release_worktree_hold").invoke({"feature_id": "bd-1"})
         assert json.loads(out) == {"id": "bd-1", "state": "in_review", "worktree_hold": False}
     detail = json.loads(_get_tool("board_get_feature").invoke({"feature_id": "bd-1"}))
     assert detail["worktree_hold"] is False
     assert detail["merge_hold"] is True
-    assert fake.bead["comments"] == ["worktree-hold set: squashing by hand", "worktree-hold released"]
+    assert fake.bead["comments"] == [
+        "worktree-hold set: squashing by hand\nactor: unknown",
+        "worktree-hold released\nactor: unknown",
+    ]
 
 
 @pytest.mark.parametrize(

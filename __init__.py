@@ -457,6 +457,12 @@ def _resolve_origin_session(state) -> str:
         return ""
 
 
+def _resolve_actor(state) -> str:
+    """Best-effort, single-line provenance for a tool turn."""
+    session = " ".join(_resolve_origin_session(state).split())
+    return f"session {session}" if session else "unknown"
+
+
 def _strip_wrapping_quotes(s: str) -> str:
     """Peel ONE symmetric layer of literal wrapping double quotes off a string arg.
 
@@ -1096,6 +1102,7 @@ def _board_tools(cfg: dict, registry=None):
         waits_for: str = "",
         project: str = "",
         coder_timeout_s: float | str | None = None,
+        state: Annotated[Any, InjectedState] = None,
     ) -> str:
         """Partially update a feature: the repair path for a card the Ready gate refused (no need to
         cancel and recreate). Only non-empty args are written. `files_to_modify` REPLACES the list
@@ -1150,7 +1157,7 @@ def _board_tools(cfg: dict, registry=None):
             )
             if card_timeout is not None:
                 update_kw["coder_timeout_s"] = card_timeout
-            f = store.update_feature(feature_id, **update_kw)
+            f = store.update_feature(feature_id, **update_kw, audit_actor=_resolve_actor(state))
             return _feature_reply(f, _ready_dry_run(store, f["id"]))
         except BoardError as exc:
             return f"Error: {exc}"
@@ -1391,7 +1398,7 @@ def _board_tools(cfg: dict, registry=None):
         )
 
     @tool
-    def board_mark_ready(feature_id: str) -> str:
+    def board_mark_ready(feature_id: str, state: Annotated[Any, InjectedState] = None) -> str:
         """Promote a feature backlog → ready. The Ready gate refuses it, naming EVERY
         failed check at once with its fix: a missing spec / acceptance_criteria /
         files_to_modify, a path that does not exist and is not marked `(new)`, more counted
@@ -1400,7 +1407,7 @@ def _board_tools(cfg: dict, registry=None):
         features are pulled. board_check_ready asks the same question without promoting."""
         try:
             store = get_store(**store_kw)
-            f = store.mark_ready(feature_id)
+            f = store.mark_ready(feature_id, audit_actor=_resolve_actor(state))
             out = {"id": f["id"], "state": f["board_state"]}
             dry = _ready_dry_run(store, f["id"])
             if "graph" in dry:
@@ -1421,20 +1428,24 @@ def _board_tools(cfg: dict, registry=None):
             return f"Error: {exc}"
 
     @tool
-    def board_mark_designing(feature_id: str, note: str = "") -> str:
+    def board_mark_designing(feature_id: str, note: str = "", state: Annotated[Any, InjectedState] = None) -> str:
         """Park a backlog (or ready) feature ON PURPOSE while its design is worked out —
         the DESIGNING state (#406). A parked card is not "stranded": the board stops naming
         it `dependencies closed — promote` once its dependencies close, and the puller never
         claims it. `note` says why (recorded on the card). Unpark it with board_mark_ready,
         which runs the Ready gate as usual."""
         try:
-            f = get_store(**store_kw).mark_designing(feature_id, _strip_wrapping_quotes(note))
+            f = get_store(**store_kw).mark_designing(
+                feature_id, _strip_wrapping_quotes(note), audit_actor=_resolve_actor(state)
+            )
             return json.dumps({"id": f["id"], "state": f["board_state"], "designing": True})
         except BoardError as exc:
             return f"Error: {exc}"
 
     @tool
-    def board_cancel_feature(feature_id: str, reason: str = "", duplicate_of: str = "") -> str:
+    def board_cancel_feature(
+        feature_id: str, reason: str = "", duplicate_of: str = "", state: Annotated[Any, InjectedState] = None
+    ) -> str:
         """Cancel a card created in error (bad decomposition, duplicate, scope cut). Closes it in a
         distinct `cancelled` state (not `done`) with an auditable `reason`; the bead and its
         history remain. Also closes its open PR and stops its in-flight coder, best-effort (see
@@ -1449,7 +1460,9 @@ def _board_tools(cfg: dict, registry=None):
             before = store.get_feature(feature_id)
             pr_url = str((before or {}).get("pr_url") or "").strip()
             # Passed only when set, so a store double without the kwarg keeps working.
-            f = store.cancel_feature(feature_id, reason, **({"duplicate_of": dup} if dup else {}))
+            f = store.cancel_feature(
+                feature_id, reason, audit_actor=_resolve_actor(state), **({"duplicate_of": dup} if dup else {})
+            )
         except BoardError as exc:
             return f"Error: {exc}"
         # Lazy import (the loop imports from here — a top-level import would be circular).
@@ -1621,7 +1634,9 @@ def _board_tools(cfg: dict, registry=None):
             return f"Error: {exc}"
 
     @tool
-    def board_block_feature(feature_id: str, reason: str, owner: str = "") -> str:
+    def board_block_feature(
+        feature_id: str, reason: str, owner: str = "", state: Annotated[Any, InjectedState] = None
+    ) -> str:
         """Flag a card blocked with a required `reason`; it stays visible and the puller skips it. Use
         it for an external stall (missing dep, open question); use board_update_feature when the
         spec needs fixing. Never cleared automatically: lift it with board_unblock_feature.
@@ -1646,13 +1661,17 @@ def _board_tools(cfg: dict, registry=None):
             # A hand-set block is a hold, never a self-healing failure (#406) — the class is
             # stated, not guessed from the reason's words. See store.MANUAL_BLOCK_CLASS.
             category = AGENT_HOLD_CLASS if owner == "agent" else MANUAL_BLOCK_CLASS
-            f = get_store(**store_kw).flag_blocked(feature_id, reason, category=category)
+            f = get_store(**store_kw).flag_blocked(
+                feature_id, reason, category=category, audit_actor=_resolve_actor(state)
+            )
             return json.dumps({"id": f["id"], "state": f["board_state"]})
         except BoardError as exc:
             return f"Error: {exc}"
 
     @tool
-    def board_unblock_feature(feature_id: str, override_review: bool = False) -> str:
+    def board_unblock_feature(
+        feature_id: str, override_review: bool = False, state: Annotated[Any, InjectedState] = None
+    ) -> str:
         """Clear a card's blocked flag so it can be re-dispatched (a `too-wide` card's timeout count
         resets too). For an in_review PR the review gate blocked after exhausting its fix budget,
         this also decides the gate on the PR's live head: the default re-arms it (a fresh review
@@ -1665,7 +1684,7 @@ def _board_tools(cfg: dict, registry=None):
             # Read the card BEFORE the clear: a blocked in_review PR still carries the in-review
             # label, pr_url and block reason the review side effects need.
             before = store.get_feature(feature_id)
-            f = store.clear_blocked(feature_id)
+            f = store.clear_blocked(feature_id, audit_actor=_resolve_actor(state))
             # The running loop's cached timeout count wins over the label the store just
             # reset (#259) — drop it too (#378). Lazy import: the loop imports from here.
             from .loop import forget_timeout_count
@@ -1754,7 +1773,9 @@ def _board_tools(cfg: dict, registry=None):
             return f"Error: {exc}"
 
     @tool
-    def board_hold_merge(feature_id: str, reason: str, until: str = "") -> str:
+    def board_hold_merge(
+        feature_id: str, reason: str, until: str = "", state: Annotated[Any, InjectedState] = None
+    ) -> str:
         """Place the operator's auto-merge veto (`merge-hold` label) on a card: the loop never
         auto-merges it, so a human merges by hand (e.g. a change to QA first). The card still
         builds, verifies and is reviewed. `reason` is required (why it must be merged by hand).
@@ -1772,7 +1793,7 @@ def _board_tools(cfg: dict, registry=None):
             if not reason:
                 return "Error: a merge-hold needs a reason — say why this card must be merged by hand"
             until = _strip_wrapping_quotes(until or "").strip()
-            f = get_store(**store_kw).set_merge_hold(feature_id, reason, until=until)
+            f = get_store(**store_kw).set_merge_hold(feature_id, reason, until=until, audit_actor=_resolve_actor(state))
             out = {"id": f["id"], "state": f["board_state"], "merge_hold": f.get("merge_hold", False)}
             if f.get("merge_hold_until"):
                 out["merge_hold_until"] = f["merge_hold_until"]  # only a conditional hold carries it
@@ -1781,7 +1802,9 @@ def _board_tools(cfg: dict, registry=None):
             return f"Error: {exc}"
 
     @tool
-    def board_release_merge_hold(feature_id: str, force: bool = False) -> str:
+    def board_release_merge_hold(
+        feature_id: str, force: bool = False, state: Annotated[Any, InjectedState] = None
+    ) -> str:
         """Lift the operator's per-card auto-merge veto (the `merge-hold` label) — the
         inverse of board_hold_merge (#532). Removes the label and records an audit comment,
         so the auto-merge edge can resume for this card. A hold with an `until` condition is
@@ -1795,21 +1818,21 @@ def _board_tools(cfg: dict, registry=None):
             from . import gates as publish_gates
 
             f = get_store(**store_kw).release_merge_hold(
-                feature_id, force=bool(force), token=publish_gates.npm_token(cfg)
+                feature_id, force=bool(force), token=publish_gates.npm_token(cfg), audit_actor=_resolve_actor(state)
             )
             return json.dumps({"id": f["id"], "state": f["board_state"], "merge_hold": f.get("merge_hold", False)})
         except BoardError as exc:
             return f"Error: {exc}"
 
     @tool
-    def board_hold_worktree(feature_id: str, reason: str) -> str:
+    def board_hold_worktree(feature_id: str, reason: str, state: Annotated[Any, InjectedState] = None) -> str:
         """Hold a board card's worktree before rewriting its branch by hand (reset, squash,
         manual rebase). While held, the loop runs no git in the card's worktree and dispatches
         no round on it. A reason is required; valid in any non-terminal state and idempotent.
         Release it with board_release_worktree_hold once you have pushed."""
         try:
             reason = _strip_wrapping_quotes(reason).strip()
-            f = get_store(**store_kw).set_worktree_hold(feature_id, reason)
+            f = get_store(**store_kw).set_worktree_hold(feature_id, reason, audit_actor=_resolve_actor(state))
             return json.dumps(
                 {"id": f["id"], "state": f["board_state"], "worktree_hold": f.get("worktree_hold", False)}
             )
@@ -1817,12 +1840,12 @@ def _board_tools(cfg: dict, registry=None):
             return f"Error: {exc}"
 
     @tool
-    def board_release_worktree_hold(feature_id: str) -> str:
+    def board_release_worktree_hold(feature_id: str, state: Annotated[Any, InjectedState] = None) -> str:
         """Release a card's worktree hold after pushing your manual branch rewrite, so the
         loop can resume git operations and dispatch rounds. Inverse of board_hold_worktree;
         idempotent when not held. An unknown card returns an Error."""
         try:
-            f = get_store(**store_kw).release_worktree_hold(feature_id)
+            f = get_store(**store_kw).release_worktree_hold(feature_id, audit_actor=_resolve_actor(state))
             return json.dumps(
                 {"id": f["id"], "state": f["board_state"], "worktree_hold": f.get("worktree_hold", False)}
             )

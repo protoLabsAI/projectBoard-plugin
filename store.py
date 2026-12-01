@@ -1527,6 +1527,17 @@ def _plan_deps(val) -> list:
     return [d for d in out if d != ""]
 
 
+def _actor_comment(text: str, actor: str) -> str:
+    """Append a single-line actor, preserving the work-location JSON tail.
+
+    Callers pass per-turn provenance rather than changing the shared store's br actor.
+    Store lifecycle helpers default to board-loop; tool calls explicitly pass unknown
+    when the host cannot resolve their session.
+    """
+    body, marker, context = text.partition("\nwork-location context: ")
+    return f"{body}\nactor: {' '.join(str(actor).split()) or 'unknown'}{marker}{context}"
+
+
 class BoardError(Exception):
     """A rejected op (bad gate, unknown feature, `br` failure). Caller → 4xx / tool error."""
 
@@ -3312,6 +3323,7 @@ class BeadsBoard:
         waits_for=None,
         project: str | None = None,
         coder_timeout_s=None,
+        audit_actor: str = "board-loop",
     ) -> dict:
         """Partially update an existing feature's fields (a board-level `br update`).
         Only the arguments you pass (non-``None``) are written; every other field is
@@ -3427,8 +3439,30 @@ class BeadsBoard:
         if rehome is not None:
             # The single `project:` label, replaced (#454) — the same label create stamps.
             args += replace_prefixed_label_args(f.get("labels"), LABEL_PROJECT_PREFIX, LABEL_PROJECT_PREFIX + rehome[1])
+        changed = [
+            name
+            for name, written in (
+                ("title", title is not None and bool(title.strip())),
+                ("spec", spec is not None),
+                ("acceptance_criteria", acceptance_criteria is not None),
+                ("design", design is not None),
+                ("priority", priority is not None),
+                ("files_to_modify", files_to_modify is not None),
+                ("source_issue", bool(set_source)),
+                ("waits_for", new_waits is not None),
+                ("difficulty", bool(difficulty and difficulty.strip())),
+                ("coder_timeout_s", card_timeout is not None),
+                ("foundation", bool(foundation)),
+                ("project", rehome is not None),
+            )
+            if written
+        ]
         if len(args) > 2:  # something to write beyond the bare `update <fid>`
             self._run(*args)
+            note = "updated fields: " + ", ".join(changed)
+            if rehome is not None:
+                note += f"\nproject re-homed: {rehome[0] or '(none)'} → {rehome[1]}"
+
         if rehome is not None:
             # Re-read after the write (#454 review M3). The card lock keeps this store's own
             # claim out, but a claim can come from anywhere `br` is shared; if the card left
@@ -3446,15 +3480,12 @@ class BeadsBoard:
                 else:
                     undo = ["--remove-label", LABEL_PROJECT_PREFIX + rehome[1]]
                 self._run("update", fid, *undo)
+                self.comment(fid, _actor_comment(note + "\nproject move rolled back", audit_actor))
                 raise BoardError(
                     f"can't move feature {fid!r} to project {rehome[1]!r}: it was claimed while the move was "
                     f"being written (now {after.get('board_state')!r}), so its project was put back to "
                     f"{rehome[0] or '(none)'!r}; any other fields in this update were saved"
                 )
-            try:
-                self.comment(fid, f"project re-homed: {rehome[0] or '(none)'} → {rehome[1]}")
-            except BoardError:
-                log.warning("[project_board] %s re-homed but the audit comment failed", fid, exc_info=True)
         # Same partial-failure contract as create_feature (panel round 7): one bad id
         # must not abort the batch after earlier edges landed — apply what applies,
         # name what failed, and let the tool boundary surface it for another repair.
@@ -3464,6 +3495,16 @@ class BeadsBoard:
                 self.add_dependency(fid, dep)
             except BoardError:
                 failed_deps.append(dep)
+        if any(dep not in failed_deps for dep in depends_on or ()):
+            changed.append("depends_on")
+        if changed:
+            note = "updated fields: " + ", ".join(changed)
+            if rehome is not None:
+                note += f"\nproject re-homed: {rehome[0] or '(none)'} → {rehome[1]}"
+            try:
+                self.comment(fid, _actor_comment(note, audit_actor))
+            except BoardError:
+                log.warning("[project_board] %s updated but the audit comment failed", fid, exc_info=True)
         f = self.get_feature(fid)
         if failed_deps and f is not None:
             f["enrichment_failed"] = True
@@ -4291,14 +4332,15 @@ class BeadsBoard:
             log.warning("[project_board] %s decompose request failed (ignored)", fid, exc_info=True)
             return None
 
-    def mark_ready(self, fid: str) -> dict:
+    def mark_ready(self, fid: str, *, audit_actor: str = "board-loop") -> dict:
         """Promote a single feature to `ready` (backlog → ready): enforce the gate,
         materialize the requirement ledger, then flip the `ready` label."""
         self._prepare_ready(fid)
         self._run("update", fid, "--add-label", LABEL_READY, "--remove-label", LABEL_DESIGNING)
+        self.comment(fid, _actor_comment("marked ready", audit_actor))
         return self.get_feature(fid)
 
-    def mark_designing(self, fid: str, note: str = "") -> dict:
+    def mark_designing(self, fid: str, note: str = "", *, audit_actor: str = "board-loop") -> dict:
         """Park a pre-ready feature in the DESIGNING state (label) while its design/
         due-diligence is worked out — the optional waiting room in front of the M6
         design gate. Purely informational; `mark_ready` still enforces the gate."""
@@ -4306,8 +4348,7 @@ class BeadsBoard:
         if f["board_state"] not in ("backlog", "ready"):
             raise BoardError(f"can't mark designing from {f['board_state']!r}")
         self._run("update", fid, "--add-label", LABEL_DESIGNING, "--remove-label", LABEL_READY)
-        if note:
-            self.comment(fid, f"designing: {note}")
+        self.comment(fid, _actor_comment(f"designing: {note}" if note else "designing", audit_actor))
         return self.get_feature(fid)
 
     # ── the puller (Ready → In Progress) ──────────────────────────────────────
@@ -5048,7 +5089,9 @@ class BeadsBoard:
     # ── the second terminal edge: cancel (not merge) ──────────────────────────
     @after_transition
     @after_terminal
-    def cancel_feature(self, fid: str, reason: str = "", *, duplicate_of: str = "") -> dict:
+    def cancel_feature(
+        self, fid: str, reason: str = "", *, duplicate_of: str = "", audit_actor: str = "board-loop"
+    ) -> dict:
         """Cancel ``fid`` — see ``_cancel_feature``. ``duplicate_of`` (#717) names the card
         ``fid`` duplicates. Then the cancel is GUARDED, its checks and the cancel held under
         the board's idempotency lock so two opposing "cancel the duplicate" calls cannot both
@@ -5058,11 +5101,11 @@ class BeadsBoard:
         stamps `dup-of:<id>` and names the card in its audit reason. Without it: unchanged."""
         dup = str(duplicate_of or "").strip()
         if not dup:
-            return self._cancel_feature(fid, reason)
+            return self._cancel_feature(fid, reason, audit_actor=audit_actor)
         with self._idem_lock():
             self._refuse_duplicate_cancel(fid, dup)
             why = f"duplicate of {dup}: {reason}" if reason else f"duplicate of {dup}"
-            return self._cancel_feature(fid, why, extra_labels=(dup_of_label(dup),))
+            return self._cancel_feature(fid, why, extra_labels=(dup_of_label(dup),), audit_actor=audit_actor)
 
     def _refuse_duplicate_cancel(self, fid: str, dup: str) -> None:
         """Raise BoardError when cancelling ``fid`` as a duplicate of ``dup`` could leave no
@@ -5091,7 +5134,7 @@ class BeadsBoard:
                     f"{dup} (the card that key first resolved to); cancel {dup} with duplicate_of={fid} instead"
                 )
 
-    def _cancel_feature(self, fid: str, reason: str = "", *, extra_labels=()) -> dict:
+    def _cancel_feature(self, fid: str, reason: str = "", *, extra_labels=(), audit_actor: str = "board-loop") -> dict:
         """Cancel a feature created in error (bad decomposition, duplicate, scope cut).
 
         Modeled DELIBERATELY as a second terminal edge so it doesn't break the
@@ -5180,6 +5223,7 @@ class BeadsBoard:
             self._run(*undo)
             raise
         self._strip_terminal_stale(fid, stale)
+        self.comment(fid, _actor_comment(f"cancelled: {reason}" if reason else "cancelled", audit_actor))
         result = self.get_feature(fid) or {}
         if dropped:
             result["dropped_deps"] = dropped
@@ -5579,7 +5623,9 @@ class BeadsBoard:
             raise BoardError(f"{fid}: {exc}") from exc
 
     # ── Blocked flag (not a lane) ─────────────────────────────────────────────
-    def flag_blocked(self, fid: str, reason: str, category: str = "", *, automatic: bool = False) -> dict:
+    def flag_blocked(
+        self, fid: str, reason: str, category: str = "", *, automatic: bool = False, audit_actor: str = "board-loop"
+    ) -> dict:
         """Flag a feature blocked, recording WHY in two places: the human-readable
         ``blocked: <reason>`` comment, and — when the caller classified it — a single
         replaced ``blocked-class:<category>`` label the projection can read without a
@@ -5643,13 +5689,12 @@ class BeadsBoard:
         # with the caller told, never blocked without saying why.
         if not automatic:
             reason = self._work_location_hold_reason(fid, reason, f)
-        if reason:
-            self._run("comments", "add", fid, f"blocked: {reason}")
+        self._run("comments", "add", fid, _actor_comment(f"blocked: {reason}", audit_actor))
         self._run(*args)
         return self.get_feature(fid)
 
     @after_transition
-    def clear_blocked(self, fid: str) -> dict:
+    def clear_blocked(self, fid: str, *, audit_actor: str = "board-loop") -> dict:
         """Clear the ``blocked`` flag so a feature can be re-dispatched, and the block's
         CLASS with it, whatever the class.
 
@@ -5692,12 +5737,14 @@ class BeadsBoard:
                 if label.startswith(f"{LABEL_BUDGET_PREFIX}timeout:"):
                     args += ["--remove-label", label]
         self._run(*args)
-        if classes:
-            self.comment(fid, "unblocked — cleared " + ", ".join(classes))
+        note = "unblocked — cleared " + ", ".join(classes) if classes else "unblocked"
+        self.comment(fid, _actor_comment(note, audit_actor))
         return self.get_feature(fid)
 
     # ── merge-hold: the operator's per-card auto-merge veto (#532) ─────────────
-    def set_merge_hold(self, fid: str, reason: str, *, actor: str = "", until="") -> dict:
+    def set_merge_hold(
+        self, fid: str, reason: str, *, actor: str = "", until="", audit_actor: str = "board-loop"
+    ) -> dict:
         """Place the operator's per-card merge veto (``LABEL_MERGE_HOLD``) so the
         auto-merge edge holds this card for a HUMAN even when every gate is green — a
         console layout change, a risky migration the operator wants to QA by hand.
@@ -5764,7 +5811,13 @@ class BeadsBoard:
                 changes.append(f"until {', '.join(stored_specs) or '(none)'} → {', '.join(specs) or '(none)'}")
             # The audit FIRST (allowed to raise): never a changed condition with no record.
             context = reason_text[len(reason) :] if reason_text.startswith(reason) else ""
-            self._run("comments", "add", fid, "merge-hold updated: " + "; ".join(changes) + context, actor=who)
+            self._run(
+                "comments",
+                "add",
+                fid,
+                _actor_comment("merge-hold updated: " + "; ".join(changes) + context, audit_actor),
+                actor=who,
+            )
             self._run("update", fid, f"--notes={self._merge_hold_notes(f, specs, reason)}", actor=who)
             return self.get_feature(fid)
         reason_text = self._work_location_hold_reason(fid, reason, f)
@@ -5778,7 +5831,7 @@ class BeadsBoard:
             comment += f" (until {', '.join(specs)})"
         # The REASON first (as flag_blocked does), and allowed to raise: a failed write
         # leaves the card UN-held with the caller told, never held with no audit trail.
-        self._run("comments", "add", fid, comment, actor=who)
+        self._run("comments", "add", fid, _actor_comment(comment, audit_actor), actor=who)
         self._run(*args, actor=who)
         return self.get_feature(fid)
 
@@ -5796,7 +5849,9 @@ class BeadsBoard:
             merge_hold_reason=reason if specs else "",
         )
 
-    def release_merge_hold(self, fid: str, *, actor: str = "", force: bool = False, token: str = "") -> dict:
+    def release_merge_hold(
+        self, fid: str, *, actor: str = "", force: bool = False, token: str = "", audit_actor: str = "board-loop"
+    ) -> dict:
         """Lift the operator's merge veto (``LABEL_MERGE_HOLD``) — the inverse of
         ``set_merge_hold`` (#532). Removes the label and records a ``merge-hold released``
         audit comment, so the auto-merge edge can resume for this card.
@@ -5848,10 +5903,10 @@ class BeadsBoard:
             note = f"merge-hold released (until met: {', '.join(specs)})"
         else:
             note = "merge-hold released"
-        self._run("comments", "add", fid, note, actor=who)
+        self._run("comments", "add", fid, _actor_comment(note, audit_actor), actor=who)
         return self.get_feature(fid)
 
-    def set_worktree_hold(self, fid: str, reason: str, *, actor: str = "") -> dict:
+    def set_worktree_hold(self, fid: str, reason: str, *, actor: str = "", audit_actor: str = "board-loop") -> dict:
         """Hold a non-terminal card's worktree for manual branch edits (#754).
 
         Require an audit reason before adding the label. Repeated sets are no-ops;
@@ -5868,11 +5923,11 @@ class BeadsBoard:
             return f
         who = str(actor or self.actor or "operator").strip() or "operator"
         # A failed audit write must never leave a hold with no recorded reason.
-        self._run("comments", "add", fid, f"worktree-hold set: {reason}", actor=who)
+        self._run("comments", "add", fid, _actor_comment(f"worktree-hold set: {reason}", audit_actor), actor=who)
         self._run("update", fid, "--add-label", LABEL_WORKTREE_HOLD, actor=who)
         return self.get_feature(fid)
 
-    def release_worktree_hold(self, fid: str, *, actor: str = "") -> dict:
+    def release_worktree_hold(self, fid: str, *, actor: str = "", audit_actor: str = "board-loop") -> dict:
         """Release a worktree hold with an audit comment; unheld cards are no-ops.
 
         Like release_merge_hold, unknown ids are rejected and terminal cards may
@@ -5884,7 +5939,7 @@ class BeadsBoard:
         who = str(actor or self.actor or "operator").strip() or "operator"
         # Remove first so a failed update cannot leave a misleading release note.
         self._run("update", fid, "--remove-label", LABEL_WORKTREE_HOLD, actor=who)
-        self._run("comments", "add", fid, "worktree-hold released", actor=who)
+        self._run("comments", "add", fid, _actor_comment("worktree-hold released", audit_actor), actor=who)
         return self.get_feature(fid)
 
     # ── escalation ladder (D10) — mechanical; the *policy* (whether to climb at
@@ -6871,7 +6926,13 @@ class BeadsBoard:
                 # The LATEST `blocked: <reason>` comment — what the operator is told when
                 # a block is escalated, so the notification names the actual failure
                 # instead of "this card is blocked, go look".
-                blocked_reason = txt[len(BLOCKED_REASON_PREFIX) :].strip()
+                reason_text = txt[len(BLOCKED_REASON_PREFIX) :]
+                # Provenance is metadata, not part of the failure classification or page.
+                body, marker, tail = reason_text.rpartition("\nactor: ")
+                if marker:
+                    _, sep, rest = tail.partition("\n")
+                    reason_text = body + (sep + rest if sep else "")
+                blocked_reason = reason_text.strip()
             elif txt.startswith(DELIVERED_BY_PREFIX):
                 delivered_by = txt[len(DELIVERED_BY_PREFIX) :].strip()
                 stamped = True

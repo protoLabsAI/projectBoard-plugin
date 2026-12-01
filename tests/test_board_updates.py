@@ -580,5 +580,10 @@ def test_a_terminal_block_with_a_reason_is_recorded(make_board, monkeypatch):
     # which swallows a failed write — and BEFORE the label (#404): a block is never
     # recorded without its reason.
     calls = [c[0] for c in br.calls]
-    assert ("comments", "add", "bd-x", "blocked: the gate command does not exist on this repo") in br.calls
+    assert (
+        "comments",
+        "add",
+        "bd-x",
+        "blocked: the gate command does not exist on this repo\nactor: board-loop",
+    ) in br.calls
     assert calls.index("comments") < calls.index("update")

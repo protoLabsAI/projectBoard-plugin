@@ -59,12 +59,12 @@ def test_hold_round_trip_and_idempotency(make_board, status, labels):
     assert held["board_state"] == before["board_state"]
     assert board.get_feature("bd-1")["worktree_hold"] is True
     assert fake.writes == [
-        (("comments", "add", "bd-1", "worktree-hold set: squashing by hand"), "agent"),
+        (("comments", "add", "bd-1", "worktree-hold set: squashing by hand\nactor: board-loop"), "agent"),
         (("update", "bd-1", "--add-label", "worktree-hold"), "agent"),
     ]
     assert board.set_worktree_hold("bd-1", "another reason") == held
     assert len(fake.writes) == 2
-    assert fake.bead["comments"] == ["worktree-hold set: squashing by hand"]
+    assert fake.bead["comments"] == ["worktree-hold set: squashing by hand\nactor: board-loop"]
 
     released = board.release_worktree_hold("bd-1", actor="operator")
     assert released["worktree_hold"] is False
@@ -73,11 +73,14 @@ def test_hold_round_trip_and_idempotency(make_board, status, labels):
     assert board.get_feature("bd-1")["worktree_hold"] is False
     assert fake.writes[2:] == [
         (("update", "bd-1", "--remove-label", "worktree-hold"), "operator"),
-        (("comments", "add", "bd-1", "worktree-hold released"), "operator"),
+        (("comments", "add", "bd-1", "worktree-hold released\nactor: board-loop"), "operator"),
     ]
     assert board.release_worktree_hold("bd-1") == released
     assert len(fake.writes) == 4
-    assert fake.bead["comments"] == ["worktree-hold set: squashing by hand", "worktree-hold released"]
+    assert fake.bead["comments"] == [
+        "worktree-hold set: squashing by hand\nactor: board-loop",
+        "worktree-hold released\nactor: board-loop",
+    ]
 
 
 @pytest.mark.parametrize("reason", ["", "   "])
@@ -122,7 +125,7 @@ def test_default_actor(make_board, actor, expected):
     board.set_worktree_hold("bd-1", "  manual rebase  ")
     board.release_worktree_hold("bd-1")
     assert all(who == expected for _, who in fake.writes)
-    assert fake.bead["comments"][0] == "worktree-hold set: manual rebase"
+    assert fake.bead["comments"][0] == "worktree-hold set: manual rebase\nactor: board-loop"
 
 
 def test_failed_audit_does_not_set_hold(make_board):
@@ -151,7 +154,7 @@ def test_terminal_card_can_be_released(make_board, labels):
     fake = FakeBr(status="closed", labels=labels)
     board = make_board(fake)
     assert board.release_worktree_hold("bd-1")["worktree_hold"] is False
-    assert fake.bead["comments"] == ["worktree-hold released"]
+    assert fake.bead["comments"] == ["worktree-hold released\nactor: board-loop"]
 
 
 def test_failed_label_add_preserves_reason_without_claiming_hold(make_board):
@@ -161,7 +164,7 @@ def test_failed_label_add_preserves_reason_without_claiming_hold(make_board):
     with pytest.raises(store.BoardError, match="write failed"):
         board.set_worktree_hold("bd-1", "manual reset")
     assert fake.bead["labels"] == ["merge-hold"]
-    assert fake.bead["comments"] == ["worktree-hold set: manual reset"]
+    assert fake.bead["comments"] == ["worktree-hold set: manual reset\nactor: board-loop"]
     assert board.get_feature("bd-1")["worktree_hold"] is False
 
 
