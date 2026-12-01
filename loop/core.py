@@ -813,7 +813,8 @@ class BoardLoop(DriveMixin, ReconcileMixin, PreflightMixin, PromptMixin):
         commands over coder-written code, so they get the narrow ALLOWLIST baseline
         (PATH/HOME/locale/TMPDIR/TERM/SHELL/USER/CI and its Windows system mirror —
         see config.py) plus ``env_passthrough`` — not merely ``os.environ`` minus the
-        host block (F8a, tightening #78). The coder's ACP session environment stays
+        host block (F8a, tightening #78). ``CI`` defaults to ``"true"`` when the host
+        lacks it (#869), so setup/gate/preflight/verify never wait on a prompt. The coder's ACP session environment stays
         on the blacklist tier (see config.py)."""
         return config.sanitized_env(self.env_passthrough, mode="allowlist")
 

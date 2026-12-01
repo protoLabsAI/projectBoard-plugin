@@ -91,6 +91,11 @@ WORKTREE_SEAMS: dict[str, str] = {
     # #854: create_worktree drives these against a real bare origin + clone in
     # tests/test_fix_round_foreign_index_854.py (staged/unstaged foreign paths,
     # retained recovery work, and a pending board merge).
+    # #880: the per-worktree base-branch push guard, against a real bare origin + clone
+    # (refused base pushes, feature push + board publish, a develop base, the execute-task
+    # scratch tree, husky-style core.hooksPath passthrough) in tests/test_base_branch_push_guard_880.py.
+    "_repo_hooks_dir": "REAL",
+    "install_base_push_guard": "REAL",
     "_card_paths": "REAL",
     "_dirty_paths": "REAL",
     "clear_foreign_changes": "REAL",
@@ -521,6 +526,8 @@ def test_worktree_coverage_contract_is_64_real_3_exempt_0_uncovered():
     # The 61st reads the PR head branch against real GitHub in test_worktree_gh.py (#716).
     # The 62nd–64th classify and clear foreign fix-round paths against real Git in
     # tests/test_fix_round_foreign_index_854.py.
+    # The 67th–68th install and re-sync #880's base-branch push guard against a real bare
+    # origin + clone in tests/test_base_branch_push_guard_880.py.
     real = sorted(k for k, v in WORKTREE_SEAMS.items() if v == "REAL")
     exempt = sorted(k for k, v in WORKTREE_SEAMS.items() if v.startswith("EXEMPT: "))
     uncovered = sorted(k for k, v in WORKTREE_SEAMS.items() if v == "UNCOVERED")
@@ -530,7 +537,7 @@ def test_worktree_coverage_contract_is_64_real_3_exempt_0_uncovered():
         "(open_pr / close_pr / _promote_adopted_draft); every other worktree seam must be REAL. "
         f"Got EXEMPT={exempt}"
     )
-    assert len(real) == 66, f"expected 66 REAL worktree seams, got {len(real)}: {real}"
+    assert len(real) == 68, f"expected 68 REAL worktree seams, got {len(real)}: {real}"
     assert len(exempt) == 3, f"expected 3 EXEMPT worktree seams, got {len(exempt)}: {exempt}"
     assert uncovered == [], (
         f"no worktree seam may remain UNCOVERED after #361 S3 (MAX_UNCOVERED_WORKTREE=0): {uncovered}"

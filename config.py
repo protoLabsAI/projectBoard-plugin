@@ -134,6 +134,13 @@ def sanitized_env(
     ``coder.solve()`` seam's acceptance-test (verify) child, which run repo-defined
     commands over coder-written code.
 
+    In allowlist mode only, ``CI`` defaults to ``"true"`` when the result would
+    otherwise lack it (#869): these children are non-interactive, and on a host
+    without ``CI`` (a desktop fleet member) tools such as pnpm try to prompt, find
+    no TTY and abort. A ``CI`` value already in ``environ`` (or kept by
+    ``passthrough``) is left unchanged, and a ``CI=...`` prefix in a project's own
+    command still wins because the shell applies it. Blacklist mode never adds it.
+
     In both modes a name in ``passthrough`` survives (the whitelist wins). Returns
     a fresh dict — the source mapping is never mutated — safe to hand to
     ``subprocess``'s ``env=``."""
@@ -142,7 +149,9 @@ def sanitized_env(
     src = os.environ if environ is None else environ
     keep = set(passthrough or ())
     if mode == "allowlist":
-        return {k: v for k, v in src.items() if k in keep or is_allowlisted_var(k)}
+        out = {k: v for k, v in src.items() if k in keep or is_allowlisted_var(k)}
+        out.setdefault("CI", "true")
+        return out
     return {k: v for k, v in src.items() if k in keep or not is_host_identity_var(k)}
 
 

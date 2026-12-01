@@ -211,6 +211,7 @@ class PromptMixin:
         timeout_note: str = "",
         resume_note: str = "",
         carried_feedback: str = "",
+        findings_capture: list[str] | None = None,
     ) -> str:
         """An imperative, fully-specified instruction (ProtoMaker discipline). A
         passive 'implement this feature' + a vague spec makes a coder produce
@@ -397,7 +398,12 @@ class PromptMixin:
             if not any(body in brief for brief in briefs):
                 briefs.append(text)
                 fresh.append(text)
-        ci = "\n\n".join(dict.fromkeys(brief for brief in briefs if brief)) or timeout_note
+        findings = "\n\n".join(dict.fromkeys(brief for brief in briefs if brief))
+        # Drive-local snapshot: rebuilt prompts replace it, and subsequent feedback
+        # mutations cannot change the evidence for the prompt actually dispatched.
+        if findings_capture is not None:
+            findings_capture[:] = [findings]
+        ci = findings or timeout_note
         prior = self._ci_prior_diff.get(fid)
         prior_block = (
             f"\n### The diff that failed (your previous attempt — fix it, don't restart from scratch)\n"
@@ -436,6 +442,11 @@ class PromptMixin:
             if ci
             else ""
         )
+        if feature.get("pr_url"):
+            ci_block += (
+                "\nIf the findings are already addressed and no change is needed, end your final reply "
+                "with a line `NO-CHANGE-NEEDED: <reason>`.\n"
+            )
         resume_block = f"\n## Continue the interrupted attempt\n{resume_note.strip()}\n" if resume_note.strip() else ""
         lessons_block = (
             f"\n## Known gotchas for this area (distilled from past retros — heed them)\n{lessons.strip()}\n"
