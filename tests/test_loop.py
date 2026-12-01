@@ -10365,7 +10365,7 @@ async def test_request_drive_cancel_stops_a_running_coder_and_ends_the_drive_cle
     await asyncio.wait_for(started.wait(), 1)
     assert loop_mod.live_drive("bd-1") is task
     store.cancelled = True  # the operator's cancel landed on the board…
-    assert loop_mod.request_drive_cancel("bd-1") is True  # …and stops the coder
+    assert await asyncio.to_thread(loop_mod.request_drive_cancel, "bd-1") is True  # …and stops the coder
     await asyncio.wait_for(task, 1)  # completes — the CancelledError is handled inside
     assert task.exception() is None
     assert store.removes == ["/wt/feat-bd-1"] and loop._inflight == {}
