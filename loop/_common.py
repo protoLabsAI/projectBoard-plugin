@@ -1924,18 +1924,50 @@ def live_drive(fid: str):
     return None if task is None or task.done() else task
 
 
+DRIVE_CANCEL_TIMEOUT = 5.0
+
+
+class DriveStopUnconfirmed(RuntimeError):
+    """A live drive could not be confirmed stopped by the cancel deadline."""
+
+
 def request_drive_cancel(fid: str) -> bool:
-    """Cancel the running drive for ``fid`` (its coder subprocess is reaped by
-    dispatch_coder's ``finally``; the drive's own CancelledError handler closes an
-    already-opened PR, reaps the worktree and comments the card). Thread-safe: the
-    cancel verbs run in a worker thread. Returns True if a live drive was signalled."""
+    """Cancel and wait for the drive, including dispatch_coder's teardown.
+
+    Call from a worker thread (the API uses asyncio.to_thread), never the drive's
+    event loop. False means no live drive; an unconfirmed stop raises instead of
+    claiming that a scheduled cancellation has already stopped the coder.
+    """
     task = _loop.live_drive(fid)
     if task is None:
         return False
+    loop = task.get_loop()
     try:
-        task.get_loop().call_soon_threadsafe(task.cancel)
-    except Exception:  # noqa: BLE001 — loop closed / task gone
-        return False
+        running_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        running_loop = None
+    if running_loop is loop:
+        raise DriveStopUnconfirmed("cannot wait on the drive's event loop; use a worker thread")
+
+    stopped = threading.Event()
+
+    def cancel_and_watch():
+        if task.done():
+            stopped.set()
+            return
+        task.add_done_callback(lambda _task: stopped.set())
+        # A second cancel can interrupt the awaited subprocess teardown itself.
+        if not task.cancelling():
+            task.cancel()
+
+    try:
+        loop.call_soon_threadsafe(cancel_and_watch)
+    except RuntimeError as exc:
+        raise DriveStopUnconfirmed("drive event loop is unavailable; stop not confirmed") from exc
+    if not stopped.wait(DRIVE_CANCEL_TIMEOUT):
+        raise DriveStopUnconfirmed(f"drive did not stop within {DRIVE_CANCEL_TIMEOUT:g}s")
+    if getattr(task, "_board_coder_teardown_failed", False):
+        raise DriveStopUnconfirmed("coder teardown failed; subprocess stop not confirmed")
     return True
 
 
@@ -2084,9 +2116,13 @@ def cancel_side_effects(fid: str, pr_url: str = "", *, cwd: str = ".") -> dict:
         else:
             out["pr_detail"] = detail[:300]
             log.warning("[project_board] %s cancelled — could not close %s: %s", fid, pr_url, detail[:300])
-    out["drive_cancelled"] = _loop.request_drive_cancel(fid)
+    try:
+        out["drive_cancelled"] = _loop.request_drive_cancel(fid)
+    except DriveStopUnconfirmed as exc:
+        out.update(drive_stopped=False, drive_detail=str(exc))
+        log.warning("[project_board] %s cancelled — %s", fid, exc)
     if out["drive_cancelled"]:
-        log.info("[project_board] %s cancelled — stopping its in-flight drive", fid)
+        log.info("[project_board] %s cancelled — stopped its in-flight drive", fid)
     return out
 
 

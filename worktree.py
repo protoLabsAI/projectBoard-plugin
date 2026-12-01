@@ -2687,7 +2687,14 @@ async def dispatch_coder(
         # #1 lifecycle rule: pop AND close the worktree-scoped subprocess.
         try:
             await adapter.teardown(scoped)
-        except Exception:  # noqa: BLE001 — never let teardown mask the result/error
+        except (asyncio.CancelledError, Exception) as exc:  # noqa: BLE001 — preserve the dispatch result
+            # Preserve best-effort teardown, but do not confirm a stopped coder
+            # to an operator when its subprocess cleanup failed.
+            task = asyncio.current_task()
+            if task is not None:
+                task._board_coder_teardown_failed = True
+            if isinstance(exc, asyncio.CancelledError):
+                raise
             log.warning("[project_board] coder teardown failed for %s", worktree, exc_info=True)
 
 
