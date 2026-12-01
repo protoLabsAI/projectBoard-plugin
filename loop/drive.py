@@ -4983,6 +4983,9 @@ class DriveMixin(HostDiskMixin):
             reason = await worktree.prepare_worktree(wt, cmd, env=self._child_env(), timeout=self.setup_timeout)
         except Exception as exc:  # noqa: BLE001 — a setup hiccup must never fail the build
             reason = f"setup_cmd could not run: {exc}"
+        # #880: a setup_cmd may install the repo's hooks (husky) — put them behind the
+        # tree's push guard so the coder's commits still run them.
+        await worktree.sync_base_push_guard(wt)
         if reason:
             log.warning(
                 "[project_board] %s: worktree setup failed, proceeding without it — %s",

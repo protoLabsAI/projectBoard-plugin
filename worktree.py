@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import shutil
 import signal
 import stat
@@ -1305,6 +1306,7 @@ async def create_worktree(
         # first; the card's own recovery work and the board's merge stay.
         await clear_foreign_changes(repo, path, branch, base)
         if await _operation_present(path, "MERGE_HEAD") or await _unpublished_recovery(path, branch):
+            await install_base_push_guard(path, base)  # #880: a kept tree is guarded too
             if integrate:
                 await prepare_integration(path, branch, base)
             return path, branch
@@ -1410,9 +1412,211 @@ async def create_worktree(
         # A fresh checkout is clean; this proves it before the coder runs (#854) — any path
         # the card cannot account for is saved to `stranded/…` and cleared, never shipped.
         await clear_foreign_changes(repo, abspath, branch, base)
+    # Before anyone runs in the tree: the coder (card or execute task, #654) must never
+    # update the project's base branch on the remote — every change reaches it by PR (#880).
+    await install_base_push_guard(abspath, base)
     if integrate:
         await prepare_integration(abspath, branch, base)
     return abspath, branch
+
+
+# ── #880: a board coder's tree refuses a push to the project's base branch ────────────
+# An execute task whose spec said "commit on main, push main" did exactly that, straight
+# past review. The board now installs, per tree, a `pre-push` hook that refuses any push
+# whose destination is `refs/heads/<base>` (on any remote; an update or a delete alike).
+#
+# Per tree, not per repo: the hook dir is set with `git config --worktree core.hooksPath`
+# (which needs `extensions.worktreeConfig`), so the operator's main checkout and other
+# trees keep their own hooks. That override would also hide the repo's own hooks (husky's
+# `core.hooksPath=.husky/_`, `.git/hooks`), so for every hook the repo HAS, the board's dir
+# holds a shim that resolves the repo's hooks path at run time (every config scope but this
+# worktree's) and execs the repo's hook. A hook the repo lacks gets no shim — git spawns
+# nothing for it, as before. The set is re-synced after the tree's `setup_cmd` (a husky
+# install lands then) and before the board's own commit (`sync_base_push_guard`).
+#
+# The board's own `-c core.hooksPath=/dev/null` saves are a command-line override for the
+# board's commands only; the coder's pushes read the tree's config. `git push --no-verify`
+# skips any pre-push hook — a deliberate bypass, not a casual one, and the PR review still
+# sees the base move.
+BASE_PUSH_GUARD_DIR = "board-hooks"
+
+# Client-side hooks a coder's tree can fire, other than `pre-push` (the guard's own).
+_SHIMMED_HOOKS = (
+    "applypatch-msg",
+    "pre-applypatch",
+    "post-applypatch",
+    "pre-commit",
+    "pre-merge-commit",
+    "prepare-commit-msg",
+    "commit-msg",
+    "post-commit",
+    "pre-rebase",
+    "post-checkout",
+    "post-merge",
+    "post-rewrite",
+    "pre-auto-gc",
+    "reference-transaction",
+    "post-index-change",
+    "sendemail-validate",
+)
+
+# Sourced by every shim: `$orig` is the hooks dir the repo would use without the board's
+# per-worktree override — the last `core.hooksPath` from any scope but `worktree`, else
+# `<common-dir>/hooks`. Empty when it resolves to the board's own dir (no self-recursion).
+_ORIG_HOOKS_SH = """\
+# board base-branch push guard (#880): the repo's own hooks dir, minus the board's override.
+orig=$(git config --type=path --show-scope --get-all core.hooksPath 2>/dev/null \\
+  | awk -F '\\t' '$1 != "worktree" { sub(/^[^\\t]*\\t/, ""); v = $0 } END { print v }')
+if [ -z "$orig" ]; then
+  orig="$(git rev-parse --git-common-dir 2>/dev/null)/hooks"
+fi
+case "$orig" in
+  "$board_hooks"|"$board_hooks/") orig="" ;;
+esac
+"""
+
+
+def _hook_shim(name: str, hooks_dir: str) -> str:
+    return (
+        "#!/bin/sh\n"
+        f"# board base-branch push guard (#880): runs the repo's own `{name}` hook.\n"
+        f"board_hooks={shlex.quote(hooks_dir)}\n"
+        '. "$board_hooks/orig-hooks.sh"\n'
+        f'if [ -n "$orig" ] && [ -x "$orig/{name}" ]; then exec "$orig/{name}" "$@"; fi\n'
+        "exit 0\n"
+    )
+
+
+def _pre_push_guard(base: str, hooks_dir: str) -> str:
+    return (
+        "#!/bin/sh\n"
+        "# board base-branch push guard (#880): a board coder never updates the base branch.\n"
+        f"base={shlex.quote(base)}\n"
+        f"board_hooks={shlex.quote(hooks_dir)}\n"
+        "input=$(cat)\n"
+        "refused=0\n"
+        "while read -r _lref _lsha rref _rsha; do\n"
+        '  if [ "$rref" = "refs/heads/$base" ]; then refused=1; fi\n'
+        "done <<EOF\n"
+        "$input\n"
+        "EOF\n"
+        'if [ "$refused" = 1 ]; then\n'
+        "  {\n"
+        "    echo \"board: refusing to push to the base branch '$base' (refs/heads/$base) on $1.\"\n"
+        "    echo \"board: changes reach '$base' only through a pull request — push your feature branch\"\n"
+        '    echo "board: and open a PR instead (the board publishes and opens it for a card)."\n'
+        "  } >&2\n"
+        "  exit 1\n"
+        "fi\n"
+        '. "$board_hooks/orig-hooks.sh"\n'
+        'if [ -n "$orig" ] && [ -x "$orig/pre-push" ]; then\n'
+        '  if [ -n "$input" ]; then printf \'%s\\n\' "$input" | "$orig/pre-push" "$@"; else "$orig/pre-push" "$@" </dev/null; fi\n'
+        "  exit $?\n"
+        "fi\n"
+        "exit 0\n"
+    )
+
+
+def _write_hook(path: str, body: str) -> None:
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(body)
+    os.chmod(path, 0o755)
+
+
+def _tree_gitdir(tree: str) -> str:
+    """``tree``'s own git admin dir, read off disk (no ``git`` spawn): a linked worktree's
+    ``.git`` FILE names it (``gitdir: …``); a main checkout's ``.git`` IS it. ``""`` when
+    there is none."""
+    dot = os.path.join(tree, ".git")
+    if os.path.isdir(dot):
+        return os.path.abspath(dot)
+    try:
+        with open(dot, encoding="utf-8") as fh:
+            first = fh.readline().strip()
+    except OSError:
+        return ""
+    if not first.startswith("gitdir:"):
+        return ""
+    gitdir = os.path.abspath(os.path.join(tree, first[len("gitdir:") :].strip()))
+    return gitdir if os.path.isdir(gitdir) else ""
+
+
+async def _repo_hooks_dir(tree: str, board_hooks: str) -> str:
+    """The hooks dir ``tree`` uses without the board's per-worktree override — the Python
+    twin of ``orig-hooks.sh`` (last non-``worktree`` ``core.hooksPath``, else
+    ``<common-dir>/hooks``), resolved against the tree. ``""`` when it is the board's own."""
+    rc, out, _err = await _git(tree, "config", "--type=path", "--show-scope", "--get-all", "core.hooksPath")
+    value = ""
+    if rc == 0:
+        for line in out.splitlines():
+            scope, _sep, val = line.partition("\t")
+            if scope != "worktree":
+                value = val
+    if not value:
+        rc, out, _err = await _git(tree, "rev-parse", "--git-common-dir")
+        if rc != 0 or not out.strip():
+            return ""
+        value = os.path.join(out.strip(), "hooks")
+    path = os.path.abspath(os.path.join(tree, value))
+    return "" if path == os.path.abspath(board_hooks) else path
+
+
+async def _sync_hook_shims(tree: str, hooks_dir: str) -> None:
+    """One shim per hook the repo has now; a stale shim for a hook it no longer has goes."""
+    orig = await _repo_hooks_dir(tree, hooks_dir)
+    _write_hook(os.path.join(hooks_dir, "orig-hooks.sh"), _ORIG_HOOKS_SH)
+    for name in _SHIMMED_HOOKS:
+        shim = os.path.join(hooks_dir, name)
+        if orig and os.access(os.path.join(orig, name), os.X_OK):
+            _write_hook(shim, _hook_shim(name, hooks_dir))
+        elif os.path.lexists(shim):
+            os.remove(shim)
+
+
+async def install_base_push_guard(tree: str, base: str) -> str | None:
+    """Make ``tree`` (a board coder's worktree) refuse any ``git push`` that would update
+    ``base`` on a remote (#880). Idempotent — a kept tree re-handed to a fix round is
+    re-guarded, with the current ``base``. Returns the hooks dir, or ``None`` when the tree
+    has no git admin dir on disk to hold one (nothing a coder could push from).
+
+    A tree that IS a checkout but cannot be guarded raises ``WorktreeError``: handing a
+    coder an unguarded tree is the failure this exists to prevent."""
+    gitdir = _tree_gitdir(tree)
+    if not gitdir:
+        log.warning("[project_board] %s has no git dir on disk — no base-branch push guard installed", tree)
+        return None
+    hooks_dir = os.path.join(gitdir, BASE_PUSH_GUARD_DIR)
+    try:
+        os.makedirs(hooks_dir, exist_ok=True)
+        await _sync_hook_shims(tree, hooks_dir)
+        _write_hook(os.path.join(hooks_dir, "pre-push"), _pre_push_guard(base, hooks_dir))
+    except OSError as exc:
+        raise WorktreeError(f"could not install the base-branch push guard in {tree}: {exc}") from exc
+    for args in (
+        ("config", "extensions.worktreeConfig", "true"),
+        ("config", "--worktree", "core.hooksPath", hooks_dir),
+    ):
+        rc, _o, err = await _git(tree, *args)
+        if rc != 0:
+            raise WorktreeError(
+                f"could not install the base-branch push guard in {tree}: git {' '.join(args)}: {err.strip()[:300]}"
+            )
+    return hooks_dir
+
+
+async def sync_base_push_guard(tree: str) -> None:
+    """Re-sync a guarded tree's hook shims with the repo's hooks as they are NOW — after a
+    ``setup_cmd`` that installed husky, before the board commits. A no-op on a tree the
+    board never guarded; best-effort (a failure is logged — the guard itself, ``pre-push``,
+    is untouched by it)."""
+    gitdir = _tree_gitdir(tree)
+    hooks_dir = os.path.join(gitdir, BASE_PUSH_GUARD_DIR) if gitdir else ""
+    if not hooks_dir or not os.path.isfile(os.path.join(hooks_dir, "pre-push")):
+        return
+    try:
+        await _sync_hook_shims(tree, hooks_dir)
+    except (OSError, WorktreeError) as exc:
+        log.warning("[project_board] %s: could not re-sync the repo's hooks behind the push guard: %s", tree, exc)
 
 
 def link_node_modules(repo: str, worktree: str) -> int:
@@ -3333,6 +3537,7 @@ async def commit_worktree(worktree: str, message: str) -> None:
             raise IntegrationRequired(f"Unresolved staged merge content: {(out or err).strip()[:300]}")
     if await _git_required(worktree, "ls-files", "--unmerged"):
         raise IntegrationRequired("Unresolved index entries prevent commit")
+    await sync_base_push_guard(worktree)  # #880: the repo's hooks as they are now, for this commit
     rc, o, e = await _git(worktree, "commit", "-m", message)
     if rc != 0 and "nothing to commit" not in (o + e).lower():
         raise WorktreeError(f"commit failed: {(e or o).strip()[:200]}")
