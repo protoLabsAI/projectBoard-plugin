@@ -201,14 +201,60 @@ def test_sanitized_env_allowlist_keeps_windows_system_baseline():
     }
     # A Windows var outside the baseline and a host-identity var are still dropped.
     src = dict(baseline, PROCESSOR_LEVEL="6", AGENT_NAME="host-agent")
-    assert config.sanitized_env(environ=src, mode="allowlist") == baseline
+    # The source has no CI, so the allowlist tier adds its non-interactive default (#869).
+    assert config.sanitized_env(environ=src, mode="allowlist") == dict(baseline, CI="true")
 
 
 def test_sanitized_env_allowlist_passthrough_wins():
     src = {"PATH": "/usr/bin", "VIRTUAL_ENV": "/venv", "EDITOR": "vim", "AGENT_NAME": "host"}
     out = config.sanitized_env(passthrough=["VIRTUAL_ENV"], environ=src, mode="allowlist")
     # The passed-through var survives; everything else outside the baseline is dropped.
-    assert out == {"PATH": "/usr/bin", "VIRTUAL_ENV": "/venv"}
+    # (CI is the #869 non-interactive default — the source had none.)
+    assert out == {"PATH": "/usr/bin", "VIRTUAL_ENV": "/venv", "CI": "true"}
+
+
+# ── config.py: allowlist children default CI=true (#869) ───────────────────────────
+
+
+def test_sanitized_env_allowlist_defaults_ci_true_when_absent():
+    """A host without CI (a desktop fleet member) still hands its non-interactive
+    children CI=true, so pnpm & co. don't abort waiting on a TTY prompt (#869)."""
+    src = {"PATH": "/usr/bin", "HOME": "/root"}
+    out = config.sanitized_env(environ=src, mode="allowlist")
+    assert out["CI"] == "true"
+    assert src == {"PATH": "/usr/bin", "HOME": "/root"}  # the default never mutates the source
+
+
+def test_sanitized_env_allowlist_keeps_existing_ci_value():
+    """A CI the host already sets — even CI=false — is kept unchanged (#869)."""
+    out = config.sanitized_env(environ={"PATH": "/usr/bin", "CI": "false"}, mode="allowlist")
+    assert out["CI"] == "false"
+
+
+def test_sanitized_env_allowlist_keeps_passthrough_ci_value():
+    """A CI kept via passthrough is kept unchanged, not overwritten by the default."""
+    out = config.sanitized_env(passthrough=["CI"], environ={"CI": "0"}, mode="allowlist")
+    assert out == {"CI": "0"}
+
+
+def test_sanitized_env_blacklist_never_adds_ci():
+    """The coder's ACP session env (blacklist tier) gets no CI default (#869)."""
+    src = {"PATH": "/usr/bin", "EDITOR": "vim"}
+    assert "CI" not in config.sanitized_env(environ=src)
+    assert "CI" not in config.sanitized_env(environ=src, mode="blacklist")
+
+
+def test_child_env_defaults_ci_true_on_host_without_ci(monkeypatch):
+    """The loop's setup/gate/preflight/merged-state-verify env carries CI=true on a host
+    that has none (#869)."""
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.setenv("PATH", "/usr/bin")
+    assert BoardLoop({})._child_env()["CI"] == "true"
+
+
+def test_child_env_keeps_host_ci_value(monkeypatch):
+    monkeypatch.setenv("CI", "false")
+    assert BoardLoop({})._child_env()["CI"] == "false"
 
 
 def test_sanitized_env_allowlist_does_not_mutate_source():
