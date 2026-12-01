@@ -5689,7 +5689,8 @@ class BeadsBoard:
         # with the caller told, never blocked without saying why.
         if not automatic:
             reason = self._work_location_hold_reason(fid, reason, f)
-        self._run("comments", "add", fid, _actor_comment(f"blocked: {reason}", audit_actor))
+        if reason:
+            self._run("comments", "add", fid, _actor_comment(f"blocked: {reason}", audit_actor))
         self._run(*args)
         return self.get_feature(fid)
 
