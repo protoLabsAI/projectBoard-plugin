@@ -26,7 +26,9 @@ def test_owner_dispatch_is_explicit(monkeypatch, owner, category):
     monkeypatch.setattr(store_mod, "get_store", lambda **kw: board)
     args = {"feature_id": "bd-a", "reason": '"waiting on the network team"', "owner": owner}
     assert json.loads(_tool("board_block_feature").invoke(args))["state"] == "blocked"
-    board.flag_blocked.assert_called_once_with("bd-a", "waiting on the network team", category=category, audit_actor="unknown")
+    board.flag_blocked.assert_called_once_with(
+        "bd-a", "waiting on the network team", category=category, audit_actor="unknown"
+    )
 
 
 @pytest.mark.parametrize("owner", ["", "human", "terminal", "AGENT", " agent "])
