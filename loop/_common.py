@@ -872,6 +872,44 @@ def summary_fields(text: str) -> dict:
     return fields
 
 
+# The coder's optional `## Friction` section: up to three bullets naming what made the
+# card slower or harder (a flaky test, a missing script, misleading docs, context it
+# loaded but did not need). The loop files each one in the host friction ledger; the
+# section never reaches the PR body (that keeps only the `## Summary`).
+_FRICTION_HEADING_RE = re.compile(r"^##\s*Friction\b[^\n]*$", re.MULTILINE)
+_ANY_HEADING_RE = re.compile(r"^#{1,6}\s", re.MULTILINE)
+_FRICTION_BULLET_RE = re.compile(r"^\s*[-*+]\s+(.*\S)\s*$")
+FRICTION_MAX_LINES = 3
+FRICTION_MAX_CHARS = 300
+
+
+def friction_lines(text: str) -> list[str]:
+    """The bullets of the reply's last ``## Friction`` section: at most
+    :data:`FRICTION_MAX_LINES`, each trimmed to :data:`FRICTION_MAX_CHARS`. ``[]`` for a
+    missing section, ``none``, or prose without bullets — a malformed section is ignored."""
+    headings = list(_FRICTION_HEADING_RE.finditer(str(text or "")))
+    if not headings:
+        return []
+    rest = text[headings[-1].end() :]
+    nxt = _ANY_HEADING_RE.search(rest)
+    section = rest[: nxt.start()] if nxt else rest
+    lines: list[str] = []
+    for raw in section.splitlines():
+        m = _FRICTION_BULLET_RE.match(raw)
+        if not m:
+            continue
+        item = " ".join(m.group(1).split())
+        if item.strip("`*_. ").lower() in ("none", "n/a", ""):
+            continue
+        if len(item) > FRICTION_MAX_CHARS:
+            item = item[: FRICTION_MAX_CHARS - 1].rstrip() + "…"
+        if item not in lines:
+            lines.append(item)
+        if len(lines) >= FRICTION_MAX_LINES:
+            break
+    return lines
+
+
 def _pr_body(result: str, feature: dict) -> str:
     """The feature PR's description: the coder's ``## Summary`` section, never the
     raw output stream. Control-marker lines (``NO_TEST_NEEDED: …``) are dropped from
@@ -2658,6 +2696,8 @@ __all__ = [
     "_requirement_gate_diagnostics",
     "_requirement_gate_diag_line",
     "_pr_body",
+    "friction_lines",
+    "FRICTION_MAX_LINES",
     "_declined_coder_reason",
     "_collapse_ws",
     "_coder_refusal",
