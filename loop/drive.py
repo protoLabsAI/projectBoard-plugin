@@ -2460,6 +2460,7 @@ class DriveMixin(HostDiskMixin):
         # #757: every fix-round brief a prompt build in THIS drive delivered. History
         # marks it delivered once built, so each later rebuild here (a resumed retained
         # integration replacing the first prompt, a provider retry) carries it forward.
+        findings_capture: list[str] = []
         carried_feedback = ""
         self.__dict__.setdefault("_delivered_fix_briefs", {}).pop(fid, None)
 
@@ -2540,6 +2541,7 @@ class DriveMixin(HostDiskMixin):
                     timeout_note=timeout_note,
                     resume_note=resume_note,
                     carried_feedback=carried_feedback,
+                    findings_capture=findings_capture,
                 )
                 _carry_delivered()
                 prompt += work_location_capture.reporting_instructions()
@@ -2690,7 +2692,11 @@ class DriveMixin(HostDiskMixin):
                             resume_note = ""
                             stranded_resume = False
                             prompt = self._build_prompt(
-                                feature, lessons=lessons, timeout_note=timeout_note, carried_feedback=carried_feedback
+                                feature,
+                                lessons=lessons,
+                                timeout_note=timeout_note,
+                                carried_feedback=carried_feedback,
+                                findings_capture=findings_capture,
                             )
                             _carry_delivered()
                             prompt += work_location_capture.reporting_instructions()
@@ -2758,7 +2764,11 @@ class DriveMixin(HostDiskMixin):
                             recovery_before = await worktree.recovery_edit_state(wt)
                             self._ci_feedback[fid] = integration_feedback(self._ci_feedback.get(fid, ""), context)
                             prompt = self._build_prompt(
-                                feature, lessons=lessons, timeout_note=timeout_note, carried_feedback=carried_feedback
+                                feature,
+                                lessons=lessons,
+                                timeout_note=timeout_note,
+                                carried_feedback=carried_feedback,
+                                findings_capture=findings_capture,
                             )
                             _carry_delivered()
                             prompt += work_location_capture.reporting_instructions()
@@ -2897,6 +2907,7 @@ class DriveMixin(HostDiskMixin):
                                     lessons=lessons,
                                     timeout_note=timeout_note,
                                     carried_feedback=carried_feedback,
+                                    findings_capture=findings_capture,
                                 )
                                 _carry_delivered()
                                 prompt += work_location_capture.reporting_instructions()
@@ -3341,10 +3352,26 @@ class DriveMixin(HostDiskMixin):
                     self._inflight.pop(fid, None)
                     return
                 except (worktree.NoChangesError, worktree.WorktreeError) as exc:
+                    fix_findings = findings_capture[0] if findings_capture else ""
+                    # #879: an EXTERNAL-bounce round (#653) is triggered by the card's
+                    # `ext-review-bounced:<head>` stamp, not by in-loop findings, and its block
+                    # reason must keep leading with the #653 operator marker. Its empty prompt
+                    # findings still reach the friction detail below; only the reason note skips it.
+                    round_head = round_start[: store_mod.SHORT_SHA_LEN] if round_start else ""
+                    external_bounce_round = bool(round_head) and (
+                        f"{store_mod.LABEL_EXTERNAL_REVIEW_BOUNCED_PREFIX}{round_head}" in (feature.get("labels") or [])
+                    )
                     missing_findings_note = (
                         "fix round dispatched without review findings (lost on restart?) — "
                         if isinstance(exc, worktree.NoChangesError) and missing_review_findings
-                        else ""
+                        else (
+                            "fix round dispatched without findings or CI failure (lost on restart?) — "
+                            if isinstance(exc, worktree.NoChangesError)
+                            and feature.get("pr_url")
+                            and not fix_findings.strip()
+                            and not external_bounce_round
+                            else ""
+                        )
                     )
                     if missing_findings_note:
                         exc = worktree.NoChangesError(missing_findings_note + str(exc))
@@ -3413,7 +3440,26 @@ class DriveMixin(HostDiskMixin):
                         coder_refusal = ""
                     # Into the host's friction ledger, whatever happens to the card next: a
                     # drive's failure happens outside any agent turn, so nothing else records it.
-                    self._friction_drive_failure(fid, exc, feature, base=base, branch=branch, refusal=coder_refusal)
+                    fix_no_commit = isinstance(exc, worktree.NoChangesError) and bool(feature.get("pr_url"))
+                    reply_tail = _coder_reply_tail(result or "", limit=200) if fix_no_commit else ""
+                    no_change_reason = (
+                        _coder_no_change_reason(result or "") if fix_no_commit and not coder_refusal else ""
+                    )
+                    if no_change_reason:
+                        await self._comment(
+                            store, fid, f"Fix round: coder judged no change needed — {no_change_reason}"
+                        )
+                    self._friction_drive_failure(
+                        fid,
+                        exc,
+                        feature,
+                        base=base,
+                        branch=branch,
+                        refusal=coder_refusal,
+                        findings=fix_findings if fix_no_commit else None,
+                        reply_tail=reply_tail,
+                        no_change_reason=no_change_reason,
+                    )
                     if await self._host_disk_failure(exc, repo):
                         # #801: the HOST is out of room, not the card — and the host says
                         # so itself (its free space, or a refused write), not just the
@@ -4445,7 +4491,17 @@ class DriveMixin(HostDiskMixin):
         return "" if state in ("", "in_progress") else state
 
     def _friction_drive_failure(
-        self, fid: str, exc: BaseException, feature: dict, *, base: str = "", branch=None, refusal: str = ""
+        self,
+        fid: str,
+        exc: BaseException,
+        feature: dict,
+        *,
+        base: str = "",
+        branch=None,
+        refusal: str = "",
+        findings: str | None = None,
+        reply_tail: str = "",
+        no_change_reason: str = "",
     ) -> None:
         """Record a failed drive in the host's friction ledger (``host_friction``), under a
         summary that names the KIND of failure and never the card: a hung or disconnected
@@ -4460,6 +4516,8 @@ class DriveMixin(HostDiskMixin):
             low = msg.lower()
             if refusal:
                 summary, severity = f"coder refused: {_blocked_on_label(refusal)}", "minor"
+            elif no_change_reason:
+                summary, severity = "fix round: coder judged no change needed", "minor"
             elif isinstance(exc, worktree.WorktreeMissing):
                 summary, severity = "a drive's worktree went missing under it", "major"
             elif isinstance(exc, worktree.StrandedWorkError):
@@ -4489,6 +4547,12 @@ class DriveMixin(HostDiskMixin):
                 severity = "minor"
             project = self._project_name(feature or {})
             detail = f"card {fid} (project {project}, base {base or '?'}, branch {branch or '?'}): {msg[:400]}"
+            if findings is not None:
+                # The host ledger caps the entire detail at 600 characters. Reserve room
+                # for BOTH pieces of evidence, even with long card/project/branch names.
+                context = f"card {fid} (project {project}, base {base or '?'}, branch {branch or '?'})"[:100]
+                excerpt = findings.strip()[:200] or "no findings or CI failure in the prompt"
+                detail = f"{context}\nPrompt findings: {excerpt}\nCoder's final message (tail): {reply_tail}"
             host_friction.record(summary, detail, severity=severity, key=f"{summary}|{fid}")
         except Exception:  # noqa: BLE001 — a side channel must never change the drive's outcome
             log.debug("[project_board] %s drive-failure friction record failed", fid, exc_info=True)
@@ -4983,6 +5047,9 @@ class DriveMixin(HostDiskMixin):
             reason = await worktree.prepare_worktree(wt, cmd, env=self._child_env(), timeout=self.setup_timeout)
         except Exception as exc:  # noqa: BLE001 — a setup hiccup must never fail the build
             reason = f"setup_cmd could not run: {exc}"
+        # #880: a setup_cmd may install the repo's hooks (husky) — put them behind the
+        # tree's push guard so the coder's commits still run them.
+        await worktree.sync_base_push_guard(wt)
         if reason:
             log.warning(
                 "[project_board] %s: worktree setup failed, proceeding without it — %s",

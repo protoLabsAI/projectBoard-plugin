@@ -62,7 +62,7 @@ class SlowStore:
         self.rows.append(f)
         return dict(f)
 
-    def mark_ready(self, fid):
+    def mark_ready(self, fid, *, audit_actor="board-loop"):
         for r in self.rows:
             if r["id"] == fid:
                 r["board_state"] = "ready"

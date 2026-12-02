@@ -222,7 +222,7 @@ class _DriveStore:
     def list_features(self, state=None, **_kw):
         return []
 
-    def flag_blocked(self, fid, reason, category="", *, automatic=False):
+    def flag_blocked(self, fid, reason, category="", *, automatic=False, audit_actor="board-loop"):
         self.calls.append(("flag_blocked", fid, reason, category))
         return {"id": fid}
 

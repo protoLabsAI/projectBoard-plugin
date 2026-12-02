@@ -64,7 +64,7 @@ class _SplitStore(_EscalatingStore):
         self.calls.append(("request_decomposition", fid, timeouts))
         return self._answer or None
 
-    def mark_ready(self, fid):
+    def mark_ready(self, fid, *, audit_actor="board-loop"):
         self.calls.append(("mark_ready", fid))
         return {"id": fid, "board_state": "ready"}
 
@@ -306,7 +306,7 @@ def _asking_board(make_board, monkeypatch, *, rows, card_labels=()):
     monkeypatch.setattr(
         b, "create_feature", lambda title, **kw: created.append({"title": title, **kw}) or {"id": "bd-9"}
     )
-    monkeypatch.setattr(b, "mark_ready", lambda fid: pytest.fail("the ask must not release its own task"))
+    monkeypatch.setattr(b, "mark_ready", lambda fid, **kwargs: pytest.fail("the ask must not release its own task"))
     return b, calls, created
 
 

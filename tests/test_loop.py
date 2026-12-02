@@ -67,7 +67,7 @@ class FakeLoopStore:
         self.calls.append(("open_review", fid, pr_url))
         return {"id": fid}
 
-    def flag_blocked(self, fid, reason, category="", *, automatic=False):
+    def flag_blocked(self, fid, reason, category="", *, automatic=False, audit_actor="board-loop"):
         self.calls.append(("flag_blocked", fid, reason, category))
         return {"id": fid}
 
@@ -3405,7 +3405,7 @@ class _TaskStore:
         self.calls.append(("record_delivery", fid, text))
         return {"id": fid}
 
-    def flag_blocked(self, fid, reason, category="", *, automatic=False):
+    def flag_blocked(self, fid, reason, category="", *, automatic=False, audit_actor="board-loop"):
         self.calls.append(("flag_blocked", fid, reason))
         return {"id": fid}
 
@@ -4315,7 +4315,7 @@ class _BlockRecorder:
     def __init__(self):
         self.blocked = []  # (fid, reason, category)
 
-    def flag_blocked(self, fid, reason, category="", *, automatic=False):
+    def flag_blocked(self, fid, reason, category="", *, automatic=False, audit_actor="board-loop"):
         self.blocked.append((fid, reason, category))
         return {"id": fid}
 
@@ -4405,7 +4405,7 @@ class _AlwaysRaceStore(_ClaimStore):
     def claim(self, fid, assignee=""):
         return None  # never wins the race
 
-    def flag_blocked(self, fid, reason, category="", *, automatic=False):
+    def flag_blocked(self, fid, reason, category="", *, automatic=False, audit_actor="board-loop"):
         self.blocked.append((fid, reason, category))
         for f in self._features:
             if f["id"] == fid:
@@ -4454,7 +4454,7 @@ async def test_ready_queue_transient_claim_race_resets_on_success(monkeypatch):
                 return None  # a one-off race on the first tick
             return super().claim(fid, assignee=assignee)
 
-        def flag_blocked(self, fid, reason, category="", *, automatic=False):
+        def flag_blocked(self, fid, reason, category="", *, automatic=False, audit_actor="board-loop"):
             self.blocked.append((fid, reason))
             return {"id": fid}
 
@@ -4835,7 +4835,7 @@ class _ReconcileStore:
         self.merged.append(pr_url)
         return {"id": "x", "board_state": "done"}
 
-    def flag_blocked(self, fid, reason, *, automatic=False):
+    def flag_blocked(self, fid, reason, *, automatic=False, audit_actor="board-loop"):
         self.blocked.append((fid, reason))
 
     def clear_budgets(self, fid, kinds=None):
@@ -4930,7 +4930,7 @@ class _CiStore:
         self.requeued.append(fid)
         return {"id": fid}
 
-    def flag_blocked(self, fid, reason, *, automatic=False):
+    def flag_blocked(self, fid, reason, *, automatic=False, audit_actor="board-loop"):
         self.blocked.append((fid, reason))
 
     def escalate(self, fid, reason):
@@ -7012,11 +7012,11 @@ class _RoundTripStore(_GateStore):
             self.labels.append(f"reviewed-head:{sha}")
         return super().record_reviewed_head(fid, sha)
 
-    def flag_blocked(self, fid, reason, category="", *, automatic=False):
+    def flag_blocked(self, fid, reason, category="", *, automatic=False, audit_actor="board-loop"):
         self.state = "blocked"
         return super().flag_blocked(fid, reason, category, automatic=automatic)
 
-    def unblock(self, fid):
+    def unblock(self, fid, *, audit_actor="board-loop"):
         self.state = "in_review"
 
     def list_features(self, state=None):
@@ -8746,7 +8746,7 @@ class _PreflightStore(FakeLoopStore):
                 return dict(f)
         return None
 
-    def clear_blocked(self, fid):
+    def clear_blocked(self, fid, *, audit_actor="board-loop"):
         self.calls.append(("clear_blocked", fid))
         return {"id": fid}
 
@@ -10557,7 +10557,7 @@ class _ThreadProbeStore:
         self._run("open_review")
         return {"id": fid}
 
-    def flag_blocked(self, fid, reason, *, automatic=False):
+    def flag_blocked(self, fid, reason, *, automatic=False, audit_actor="board-loop"):
         self._run("flag_blocked")
         return {"id": fid}
 
@@ -10877,7 +10877,7 @@ class _BlockedStore:
         row = self._row(fid)
         return dict(row) if row is not None else None
 
-    def clear_blocked(self, fid):
+    def clear_blocked(self, fid, *, audit_actor="board-loop"):
         self.cleared.append(fid)
         r = self._row(fid)
         if r is not None:  # a genuine unblock drops the block flag AND supersedes the marker (#341)

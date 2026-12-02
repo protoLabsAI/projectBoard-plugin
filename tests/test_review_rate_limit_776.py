@@ -69,13 +69,13 @@ class _Store(_GateStore):
             self.labels.append(label)
         return super().set_review_substate(fid, label, note)
 
-    def flag_blocked(self, fid, reason, category="", *, automatic=False):
+    def flag_blocked(self, fid, reason, category="", *, automatic=False, audit_actor="board-loop"):
         self.state = "blocked"
         self.blocked_reason = reason
         self.blocked_class = (str(category or "").strip() or classify(reason).category).lower().replace("_", "-")
         return super().flag_blocked(fid, reason, category, automatic=automatic)
 
-    def clear_blocked(self, fid):
+    def clear_blocked(self, fid, *, audit_actor="board-loop"):
         self.cleared.append(fid)
         self.state = "in_review" if "in-review" in self.labels else "ready"
         self.blocked_class = ""

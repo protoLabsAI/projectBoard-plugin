@@ -36,7 +36,7 @@ class _Store:
     def get_feature(self, fid):
         return {"id": fid, "blocked_class": "preflight-hold"}
 
-    def clear_blocked(self, fid):
+    def clear_blocked(self, fid, *, audit_actor="board-loop"):
         self.calls.append(("clear_blocked", fid))
         return {"id": fid}
 

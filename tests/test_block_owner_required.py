@@ -68,7 +68,7 @@ def test_owner_picks_the_block_class(monkeypatch, owner, category):
     out = _tool("board_block_feature").invoke({"feature_id": "bd-a", "reason": "wait", "owner": owner})
 
     assert json.loads(out)["state"] == "blocked"
-    board.flag_blocked.assert_called_once_with("bd-a", "wait", category=category)
+    board.flag_blocked.assert_called_once_with("bd-a", "wait", category=category, audit_actor="unknown")
 
 
 # ── paging follows the owner: an agent hold is silent, an operator hold pages as today ──
@@ -89,7 +89,7 @@ async def test_paging_follows_the_stated_owner(monkeypatch, owner, pages):
     }
     board = Mock()
 
-    def flag(fid, reason, category=""):
+    def flag(fid, reason, category="", *, audit_actor="board-loop"):
         row["blocked_class"] = category
         return {"id": fid, "board_state": "blocked"}
 
