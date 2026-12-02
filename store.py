@@ -4921,6 +4921,32 @@ class BeadsBoard:
         self._strip_terminal_stale(fid, stale)
         return True
 
+    @staticmethod
+    def _silent_task_done_gap(f: dict) -> list[str]:
+        """The open requirement ids that make closing ``f`` to `done` a SILENT close (#880):
+        a task (issue_type task) with an EMPTY deliverable and at least one OPEN requirement.
+        [] for anything else — a coding feature, a task with a deliverable on record, or a
+        task whose ledger is empty or fully disposed. Such a close records nothing about
+        what ran, so every Done edge but an approved verification of a delivery must carry
+        a reason the card keeps as a comment."""
+        if f.get("issue_type") != LABEL_TASK or str(f.get("deliverable") or "").strip():
+            return []
+        return open_requirement_ids(f.get("requirements") or [])
+
+    def _refuse_silent_task_done(self, f: dict, reason: str, edge: str) -> list[str]:
+        """Raise BoardError when ``edge`` would close the task ``f`` to `done` silently
+        (#880): empty deliverable, open requirements and no reason. Returns the open ids
+        (so the caller knows an audit comment is REQUIRED before its close), [] when the
+        guard does not apply."""
+        open_ids = self._silent_task_done_gap(f)
+        if open_ids and not str(reason or "").strip():
+            raise BoardError(
+                f"{edge} {f['id']}: refusing to close task with an empty deliverable and open "
+                f"requirement(s) {', '.join(open_ids)} without a reason — record the work with "
+                "board_deliver and board_verify, or give a reason saying why it is done"
+            )
+        return open_ids
+
     # ── the ONE Done edge for coding features (invariant #2) ──────────────────
     @after_transition
     @after_terminal
@@ -4933,6 +4959,16 @@ class BeadsBoard:
             return None
         if f["board_state"] != "done":
             fid = f["id"]
+            # #880: a merged PR IS the reason. A task with an empty deliverable and open
+            # requirements gets it recorded as a comment BEFORE the close (strict: no
+            # comment, no close), so the done card says what closed it. Read from the full
+            # card: the external-ref list row may not carry the deliverable or ledger.
+            silent_gap: list[str] = []
+            if f.get("issue_type") == LABEL_TASK:
+                try:
+                    silent_gap = self._silent_task_done_gap(self.get_feature(fid) or f)
+                except BoardError:
+                    silent_gap = self._silent_task_done_gap(f)
             # #653: a merged PR supersedes any blocked reason — record that in the audit
             # trail. CAPTURE the reason now (the external-ref list row may omit comments,
             # and the strip below drops the `blocked` label get_feature reads it under), but
@@ -4959,6 +4995,12 @@ class BeadsBoard:
                         fid,
                         blocker_id,
                     )
+            if silent_gap:
+                self.comment(
+                    fid,
+                    f"done: merged: {pr_url} (empty deliverable; open requirement(s) {', '.join(silent_gap)})",
+                    strict=True,
+                )
             closed_here = self._close_then_strip_stale(fid, stale, "-r", f"merged: {pr_url}")
             if blocked_note and closed_here:
                 # Best-effort (comment() swallows br errors) and only here, past a close
@@ -4990,7 +5032,13 @@ class BeadsBoard:
         status to `closed`, so every dependent's incoming edge reads `closed` and they
         stop being dag_blocked (#145). The `reason` is recorded as a comment (the audit
         trail: WHY this was hand-closed — record_merge points at a PR, here the
-        operator's reason is the only provenance) and echoed into the close reason."""
+        operator's reason is the only provenance) and echoed into the close reason.
+
+        NO SILENT TASK CLOSE (#880): a task with an EMPTY deliverable and OPEN requirements
+        is refused without a reason (the error names the open ids) — its proper Done edge is
+        board_deliver + board_verify. With a reason, the comment is written STRICTLY before
+        the close, so a failed comment leaves the card in its state instead of done with no
+        trail. Coding features and tasks with a deliverable are unchanged."""
         f = self._require(fid)
         state = f["board_state"]
         if state not in _MANUAL_DONE_SOURCE_STATES:
@@ -4998,6 +5046,7 @@ class BeadsBoard:
                 f"mark_done accepts in_progress/in_review/blocked, got {state!r} "
                 "(backlog/ready have nothing shipped; done/cancelled are already terminal)"
             )
+        silent_gap = self._refuse_silent_task_done(f, reason, "mark_done")
         fid = f["id"]
         # Drop blocking edges before close, retaining live labels until it lands.
         stale = _terminal_stale_labels(f.get("labels"))
@@ -5014,7 +5063,7 @@ class BeadsBoard:
         # Audit trail: record WHY this was hand-closed BEFORE the close (the close is the
         # terminal write, so the comment lands even if a later projection read hiccups).
         if reason:
-            self.comment(fid, f"done: {reason}")
+            self.comment(fid, f"done: {reason}", strict=bool(silent_gap))
         self._close_then_strip_stale(fid, stale, "-r", f"done: {reason}" if reason else "done (manual)")
         return self.get_feature(fid)
 
