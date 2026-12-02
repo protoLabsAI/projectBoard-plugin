@@ -441,6 +441,8 @@ The gates between a green build and main.
 | `require_complete_review` | `False` | reload **· YAML only** |
 | `review_summon_handle` | `"vera"` | reload **· YAML only** |
 | `auto_merge` | `False` | live |
+| `risk_hold` | `false` (hold one-way doors, sensitive paths and deletions for human merge) | live |
+| `risk_paths` | `["**/auth/**", "**/*secret*", "**/*billing*", "**/migrations/**", "**/*migration*"]`; project override replaces this list | live |
 
 `ci_rerun_max` is how many times a red PR's failed GitHub Actions jobs are rerun per PR head
 before `ci_fix_max` spends a coder fix round on them (#487). A flaky job is not the coder's bug.

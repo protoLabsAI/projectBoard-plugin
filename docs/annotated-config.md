@@ -43,6 +43,12 @@ project_board:
                              # multi-project board size max_concurrent to the project
                              # count (one slot per repo) or one deep queue starves the rest.
   merge_poll: true           # poll merged PRs as a fallback to the webhook Done edge
+  risk_hold: false         # OPT-IN, LIVE. Hold only auto-merge for Door: one-way,
+                            # sensitive paths, or deleted files; review and CI still run.
+                            # A project entry may override either key. Humans merge held PRs.
+  risk_paths: ["**/auth/**", "**/*secret*", "**/*billing*", "**/migrations/**", "**/*migration*"]
+                            # LIVE glob list; project overrides REPLACE it ([] disables path matching).
+                            # **/ includes root paths. Failed/incomplete risk reads hold safely.
   auto_merge: false          # OPT-IN, LIVE (console field). The MERGE edge: once an in_review
                              # PR is green by every gate the loop runs — GitHub CLEAN (required
                              # checks + branch protection), merged-state verdict stamped against
@@ -147,3 +153,8 @@ explicit pin **is** the old store, unchanged. To adopt the instance store instea
 move the cards over yourself (the old workspace stays untouched); the advisory
 quiets once `db_path` is pinned explicitly or the repo no longer carries a
 `.beads/` workspace.
+
+With `risk_hold` enabled, the merge edge reads the PR body and up to 100 changed
+files in one GitHub request after all cheaper blockers clear. Failed reads or
+larger file lists require human inspection (and are retried on the next poll).
+Review and CI continue normally; a human merge follows the existing Done path.

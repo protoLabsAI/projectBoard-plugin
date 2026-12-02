@@ -239,6 +239,12 @@ config:
                             # coder; DIRTY (a real conflict) → re-dispatch the coder to resolve
                             # off the fresh base. Rides the merge-poll cadence; defaults to
                             # merge_poll's value; set false to disable.
+  risk_hold: false         # OPT-IN, LIVE. Hold only auto-merge for Door: one-way,
+                            # sensitive paths, or deleted files; review and CI still run.
+                            # A project entry may override either key. Humans merge held PRs.
+  risk_paths: ["**/auth/**", "**/*secret*", "**/*billing*", "**/migrations/**", "**/*migration*"]
+                            # LIVE glob list; project overrides REPLACE it ([] disables path matching).
+                            # **/ includes root paths. Failed/incomplete risk reads hold safely.
   auto_merge: false         # OPT-IN, LIVE. The MERGE edge: once an in_review PR is green by
                             # every gate the loop itself runs — GitHub mergeStateStatus CLEAN
                             # (required checks + branch protection), the merged-state verdict

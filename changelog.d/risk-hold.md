@@ -1,0 +1,1 @@
+Add opt-in live `risk_hold` and `risk_paths` policies, overridable per project. One-way-door summaries, sensitive paths, and deleted files hold only auto-merge and show `high-risk: human merge` with the PR and reason. Risk evidence is fetched only after existing merge blockers clear; failed or incomplete reads hold safely.
