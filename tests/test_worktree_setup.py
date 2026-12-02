@@ -9,6 +9,7 @@ untouched.
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 
@@ -88,3 +89,46 @@ async def test_the_reason_keeps_only_the_tail_of_a_long_error(tmp_path):
     )
     assert "line399" in reason and "line0\n" not in reason
     assert len(reason) < 700
+
+
+async def test_failed_install_reports_both_streams_in_order(tmp_path):
+    reason = await worktree.prepare_worktree(
+        str(tmp_path),
+        "echo ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY; echo stderr-detail >&2; exit 1",
+        env=_ENV,
+        timeout=5,
+    )
+    assert reason == "setup_cmd exited 1: ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY\nstderr-detail"
+
+
+async def test_combined_output_is_limited_to_the_last_characters(tmp_path):
+    output = "old stdout\n" + "x" * worktree._SETUP_OUTPUT_CHARS + "\nlast stderr"
+    (tmp_path / "stdout.txt").write_text(output.removesuffix("\nlast stderr"))
+    reason = await worktree.prepare_worktree(
+        str(tmp_path),
+        "cat stdout.txt; printf '\\nlast stderr' >&2; exit 1",
+        env=_ENV,
+        timeout=5,
+    )
+    assert reason == "setup_cmd exited 1: " + output[-worktree._SETUP_OUTPUT_CHARS :]
+
+
+async def test_successful_install_missing_environment_reports_output_and_can_retry(tmp_path):
+    admin = tmp_path / "admin"
+    admin.mkdir()
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    (wt / ".git").write_text(f"gitdir: {admin}\n")
+    marker = admin / "board-environment-pending"
+    marker.write_text(json.dumps({"environments": ["node_modules"]}))
+    (wt / "install.txt").write_text("discarded output\n" + "x" * worktree._SETUP_OUTPUT_CHARS + " install skipped")
+    with pytest.raises(worktree.EnvironmentPreparationError) as failure:
+        await worktree.restore_worktree_environment(str(wt), "cat install.txt", env=_ENV, timeout=5)
+    message = str(failure.value)
+    assert "setup_cmd did not recreate environments" in message
+    assert "node_modules" in message
+    assert (wt / "install.txt").read_text()[-worktree._SETUP_OUTPUT_CHARS :] in message
+    assert "discarded output" not in message
+    assert marker.exists()
+    await worktree.restore_worktree_environment(str(wt), "mkdir node_modules", env=_ENV, timeout=5)
+    assert not marker.exists()

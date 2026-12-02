@@ -253,3 +253,21 @@ async def test_red_with_unreadable_pr_and_card_keeps_blocking(monkeypatch):
     monkeypatch.setattr(loop, "_run_local_gate", _aret("FAILED tests/test_x.py::test_y"))
     assert await loop._verify_merged_state(store, {"id": "bd-1", "labels": []}, "pr", "/repo") is True
     assert [b[0] for b in store.blocked] == ["bd-1"]
+
+
+async def test_real_failed_install_output_reaches_infra_detail(monkeypatch, tmp_path):
+    _merged_tree(monkeypatch, wt=str(tmp_path))
+    store = _Store({"id": "bd-1"})
+    loop = _vloop(
+        setup_cmd="echo ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY; exit 1",
+        local_gate_cmd="touch gate-ran",
+        merged_verify_max=5,
+    )
+    for _ in range(_MERGED_VERIFY_INFRA_MAX):
+        assert await loop._verify_merged_state(store, {"id": "bd-1", "labels": []}, "pr", "/repo") is False
+    assert not (tmp_path / "gate-ran").exists()
+    assert store.blocked == []
+    assert len(store.comments) == 1
+    detail = store.comments[0][1]
+    assert detail.startswith("INFRA:")
+    assert "dependency install failed: setup_cmd exited 1: ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY" in detail

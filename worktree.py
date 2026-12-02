@@ -1825,10 +1825,13 @@ async def restore_worktree_environment(wt: str, cmd: str, *, env: dict | None, t
                     os.unlink(path)
                 continue
             archives.append((path, archive))
-        reason = await prepare_worktree(wt, cmd, env=env, timeout=timeout)
+        reason, output_tail = await _prepare_worktree(wt, cmd, env=env, timeout=timeout)
         missing = [rel for rel in required if not os.path.isdir(os.path.join(wt, rel))]
         if missing:
+            setup_failed = bool(reason)
             reason = (reason + "; " if reason else "") + f"setup_cmd did not recreate environments: {missing}"
+            if not setup_failed and output_tail:
+                reason += f": {output_tail}"
         if reason:
             raise EnvironmentPreparationError(reason)
         restored = True
@@ -1860,23 +1863,29 @@ async def prepare_worktree(worktree: str, cmd: str, *, env: dict | None, timeout
     install what it needs. A CANCEL still propagates, after the tree is killed. The child
     contract is the gate's (#423): its own process group, no stdin, and the WHOLE tree
     killed and reaped on a timeout — the hung-install pile-up (#424) cannot recur here."""
+    reason, _output_tail = await _prepare_worktree(worktree, cmd, env=env, timeout=timeout)
+    return reason
+
+
+async def _prepare_worktree(worktree: str, cmd: str, *, env: dict | None, timeout: float) -> tuple[str, str]:
+    """Return the setup failure reason and combined output tail, including on success."""
     cmd = (cmd or "").strip()
     if not cmd:
-        return ""
+        return "", ""
     await asyncio.to_thread(_unlink_board_links, worktree)
     try:
         proc = await spawn_shell(
-            cmd, cwd=worktree, env=env, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE
+            cmd, cwd=worktree, env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
         )
-        _out, err = await communicate_or_kill(proc, timeout=timeout)
+        out, _err = await communicate_or_kill(proc, timeout=timeout)
     except asyncio.TimeoutError:
-        return f"setup_cmd timed out after {timeout:g}s (its process tree was killed)"
+        return f"setup_cmd timed out after {timeout:g}s (its process tree was killed)", ""
     except OSError as exc:
-        return f"setup_cmd could not start: {exc}"
+        return f"setup_cmd could not start: {exc}", ""
+    tail = (out or b"").decode(errors="replace").strip()[-_SETUP_OUTPUT_CHARS:]
     if proc.returncode:
-        tail = (err or b"").decode(errors="replace").strip()[-_SETUP_OUTPUT_CHARS:]
-        return f"setup_cmd exited {proc.returncode}" + (f": {tail}" if tail else "")
-    return ""
+        return f"setup_cmd exited {proc.returncode}" + (f": {tail}" if tail else ""), tail
+    return "", tail
 
 
 async def remove_worktree(repo: str, worktree: str, branch: str = "") -> bool:
