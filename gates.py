@@ -629,18 +629,38 @@ def _pr_for_card_branch(slug: str, fid: str) -> dict | None:
     ``feat/<fid>`` (worktree.branch_name, the convention every board shares). This is how
     a ``contains:`` anchor names a card on ANOTHER board: design-system work on the
     designSystem board, the adoption gated on it on projectManager's. Newest PRs first, up
-    to 300; ``None`` when no such branch has a PR yet."""
+    to 300; when the repo has more PRs than that window holds, the older ones are found by
+    a ``head:`` search (each hit re-read and its head ref checked). ``None`` when no such
+    branch has a PR yet."""
     exact, prefix = f"feat/{fid}", f"feat/{fid}-"
+
+    def _matches(pr) -> bool:
+        ref = str(((pr or {}).get("head") or {}).get("ref") or "")
+        return ref == exact or ref.startswith(prefix)
+
     for page in (1, 2, 3):
         rc, data, err = _gh_json(f"repos/{slug}/pulls?state=all&sort=created&direction=desc&per_page=100&page={page}")
         if rc != 0 or not isinstance(data, list):
             raise GateCheckError(f"GitHub PR listing failed for {slug}: {err or f'rc={rc}'}")
         for pr in data:
-            ref = str(((pr or {}).get("head") or {}).get("ref") or "")
-            if ref == exact or ref.startswith(prefix):
+            if _matches(pr):
                 return pr
         if len(data) < 100:
-            break
+            return None
+    # The newest-300 window was full and held no match: the card's PR may be older.
+    q = urllib.parse.quote(f"repo:{slug} is:pr head:{exact}", safe="")
+    rc, data, err = _gh_json(f"search/issues?q={q}&per_page=100")
+    if rc != 0 or not isinstance(data, dict):
+        raise GateCheckError(f"GitHub PR search failed for {slug}: {err or f'rc={rc}'}")
+    for item in data.get("items") or []:
+        number = (item or {}).get("number")
+        if not isinstance(number, int):
+            continue
+        rc, pr, err = _gh_json(f"repos/{slug}/pulls/{number}")
+        if rc != 0 or not isinstance(pr, dict):
+            raise GateCheckError(f"GitHub PR lookup failed for {slug}#{number}: {err or f'rc={rc}'}")
+        if _matches(pr):
+            return pr
     return None
 
 

@@ -1263,6 +1263,64 @@ def test_a_foreign_card_whose_pr_is_open_is_not_merged_yet(monkeypatch):
     assert gates._anchor_sha(spec, lambda fid: None) == ("", "card ds-ffd not merged yet (#8)")
 
 
+def test_a_foreign_card_older_than_the_listing_window_is_found_by_search(monkeypatch):
+    """Once a repo has more than 300 PRs, a card merged earlier falls out of the newest-300
+    listing (bd-msqv / #449 in this repo). A full window falls back to a head: search, and
+    every hit is re-read so a look-alike branch never stands in for the card's own."""
+    seen = []
+    filler = [{"number": 1000 + i, "head": {"ref": f"feat/bd-other{i}-x"}} for i in range(100)]
+
+    def fake(path, **_kw):
+        seen.append(path)
+        if path.startswith("repos/protoLabsAI/protoContent/pulls?state=all"):
+            return 0, filler, ""
+        if path.startswith("search/issues?q="):
+            q = gates.urllib.parse.unquote(path.split("q=", 1)[1].split("&", 1)[0])
+            assert q == "repo:protoLabsAI/protoContent is:pr head:feat/ds-ffd"
+            return 0, {"items": [{"number": 12}, {"number": 11}]}, ""
+        if path == "repos/protoLabsAI/protoContent/pulls/12":
+            return 0, {"number": 12, "head": {"ref": "feat/ds-ffdx-lookalike"}}, ""
+        if path == "repos/protoLabsAI/protoContent/pulls/11":
+            return (
+                0,
+                {"number": 11, "head": {"ref": "feat/ds-ffd-old"}, "merged_at": "t", "merge_commit_sha": "c" * 40},
+                "",
+            )
+        raise AssertionError(f"unexpected gh api {path}")
+
+    monkeypatch.setattr(gates, "_gh_json", fake)
+    spec = gates.parse_spec("npm:@protolabsai/ui@contains:protoLabsAI/protoContent@ds-ffd")
+    assert gates._anchor_sha(spec, lambda fid: None) == ("c" * 40, "")
+    assert sum(p.startswith("repos/protoLabsAI/protoContent/pulls?state=all") for p in seen) == 3
+
+
+def test_a_full_window_and_an_empty_search_is_still_unmet(monkeypatch):
+    filler = [{"number": i, "head": {"ref": "feat/bd-other-x"}} for i in range(100)]
+
+    def fake(path, **_kw):
+        if path.startswith("search/issues?q="):
+            return 0, {"items": []}, ""
+        return 0, filler, ""
+
+    monkeypatch.setattr(gates, "_gh_json", fake)
+    spec = gates.parse_spec("npm:@protolabsai/ui@contains:protoLabsAI/protoContent@ds-ffd")
+    sha, why = gates._anchor_sha(spec, lambda fid: None)
+    assert sha == "" and "no PR from a feat/ds-ffd-* branch yet" in why
+
+
+def test_a_failed_pr_search_is_a_check_error_not_unmet(monkeypatch):
+    filler = [{"number": i, "head": {"ref": "feat/bd-other-x"}} for i in range(100)]
+
+    def fake(path, **_kw):
+        if path.startswith("search/issues?q="):
+            return 1, None, "HTTP 403 rate limit"
+        return 0, filler, ""
+
+    monkeypatch.setattr(gates, "_gh_json", fake)
+    with pytest.raises(gates.GateCheckError, match="PR search failed"):
+        gates._pr_for_card_branch("protoLabsAI/protoContent", "ds-ffd")
+
+
 def test_a_mixed_case_card_id_parse_accepts_still_gets_the_branch_lookup(monkeypatch):
     """QA panel on #498: a second, stricter card-id regex shadowed the module's own, so ids
     parse_spec accepts (`protoEngineer-x9z`) skipped the cross-board lookup. One regex."""

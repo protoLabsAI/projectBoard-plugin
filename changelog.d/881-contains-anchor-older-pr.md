@@ -1,0 +1,1 @@
+A `contains:` gate anchored on a card from another board now finds that card's PR even when it is older than the newest 300 PRs in the anchor repo: once that window is exhausted, the board falls back to a GitHub `head:` search and confirms each hit's branch before using it.

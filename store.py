@@ -1081,6 +1081,7 @@ NOTES_REQ_PREFIX = "req:"
 # `@`, spaces and `<`, which the label validator would refuse on its own. The notes
 # field has none of those limits and already carries structured lines.
 NOTES_WAITS_PREFIX = "waits-for:"
+NOTES_DECISIONS_PREFIX = "waits-on-decision:"
 # The originating chat for the card (ADR 0131 P2b-3): the chat session the create tool
 # resolved from its turn's injected state (``origin_session_for``, core P2b-1) — so a card
 # minted on a cron/inbox turn binds to the chat that caused it, and a later block page can
@@ -1950,6 +1951,7 @@ def _render_notes(
     waits_for=(),
     origin_session: str = "",
     *,
+    waits_on_decisions=(),
     merge_hold_until=(),
     merge_hold_reason: str = "",
 ) -> str:
@@ -1966,6 +1968,8 @@ def _render_notes(
     for spec in waits_for or ():
         if str(spec).strip():
             lines.append(f"{NOTES_WAITS_PREFIX} {str(spec).strip()}")
+    for decision_id in waits_on_decisions or ():
+        lines.append(f"{NOTES_DECISIONS_PREFIX} {decision_id}")
     if source_issue:
         lines.append(f"{NOTES_SOURCE_PREFIX} {source_issue}")
     if str(origin_session or "").strip():
@@ -1996,6 +2000,8 @@ def _split_notes(notes) -> tuple[list[str], str, list[dict]]:
         if s.startswith(NOTES_SOURCE_PREFIX):
             src = src or s[len(NOTES_SOURCE_PREFIX) :].strip()
             continue
+        if s.startswith(NOTES_DECISIONS_PREFIX):
+            continue  # decision metadata is never a file path
         if s.startswith(NOTES_WAITS_PREFIX):
             continue  # a publish gate, read by _waits_from_notes — never a file path
         if s.startswith(NOTES_ORIGIN_PREFIX):
@@ -2024,6 +2030,61 @@ def _waits_from_notes(notes) -> list[str]:
             if spec and spec not in out:
                 out.append(spec)
     return out
+
+
+def _normalize_decisions(raw) -> list[str]:
+    """Decision IDs are opaque, single-line tokens; preserve order and drop duplicates."""
+    if isinstance(raw, str):
+        if raw.strip().lower() in ("none", "clear", "-"):
+            return []
+        raw = raw.split(",")
+    ids = list(dict.fromkeys(str(item).strip() for item in raw or () if str(item).strip()))
+    if any(any(c.isspace() for c in item) or "," in item for item in ids):
+        raise BoardError("waits_on_decisions must be comma-separated decision ids without whitespace")
+    return ids
+
+
+def _decisions_from_notes(notes) -> list[str]:
+    return list(
+        dict.fromkeys(
+            line.strip()[len(NOTES_DECISIONS_PREFIX) :].strip()
+            for line in str(notes or "").splitlines()
+            if line.strip().startswith(NOTES_DECISIONS_PREFIX) and line.strip()[len(NOTES_DECISIONS_PREFIX) :].strip()
+        )
+    )
+
+
+def _decision_refusals(f: dict) -> list[dict]:
+    """Read the host on every Ready check. Only an explicit answered state releases a wait."""
+    ids = f.get("waits_on_decisions") or []
+    if not ids:
+        return []
+    fix = (
+        "Get the operator's answer, or remove the id with board_update_feature "
+        f"(feature_id={f['id']!r}, waits_on_decisions=…; 'none' clears the list)."
+    )
+    try:
+        from graph.decisions import DecisionStore  # host module, absent on older hosts
+
+        decisions = DecisionStore()
+    except Exception:  # noqa: BLE001 — an unavailable host must fail closed
+        return [{"gate": "decisions", "message": f"Decision state could not be checked: {', '.join(ids)}.", "fix": fix}]
+    refusals = []
+    for decision_id in ids:
+        try:
+            record = decisions.get(decision_id)
+            state = (
+                "not found" if record is None else (record.get("state") if isinstance(record, dict) else record.state)
+            )
+            if not isinstance(state, str) or not state:
+                raise ValueError("missing decision state")
+            message = f"Decision {decision_id}: {state}."
+        except Exception:  # noqa: BLE001 — never release a wait on a failed read
+            state = None
+            message = f"Decision {decision_id}: state could not be checked."
+        if state != "answered":
+            refusals.append({"gate": "decisions", "message": message, "fix": fix})
+    return refusals
 
 
 def _merge_hold_from_notes(notes) -> tuple[list[str], str]:
@@ -2093,6 +2154,7 @@ def _refuse_structured_paths(files) -> None:
         s = str(f).strip()
         for prefix in (
             NOTES_WAITS_PREFIX,
+            NOTES_DECISIONS_PREFIX,
             NOTES_SOURCE_PREFIX,
             NOTES_REQ_PREFIX,
             NOTES_ORIGIN_PREFIX,
@@ -3321,6 +3383,7 @@ class BeadsBoard:
         source_issue: str | None = None,
         priority: int | None = None,
         waits_for=None,
+        waits_on_decisions=None,
         project: str | None = None,
         coder_timeout_s=None,
         audit_actor: str = "board-loop",
@@ -3340,7 +3403,9 @@ class BeadsBoard:
         ``Fixes #N`` (#97). ``priority`` changes the scheduling rank in place
         when supplied; None leaves the current priority untouched. ``waits_for``
         REPLACES the card's publish gates (a list or comma-separated text; an empty list
-        clears them); None leaves them untouched. ``project`` RE-HOMES the card to another
+        clears them); None leaves them untouched. ``waits_on_decisions`` likewise replaces
+        decision IDs; "none" clears them. Only host records with state answered pass Ready.
+        ``project`` RE-HOMES the card to another
         entry of the board's `projects:` map (#454) — only while nothing is bound to the old
         repo yet (see ``_rehome_refusal``); None or blank leaves it untouched.
         ``coder_timeout_s`` (#753) sets/replaces the card's own coder time budget in
@@ -3358,6 +3423,7 @@ class BeadsBoard:
                     raise BoardError(f"can't move feature {fid!r} to project {target!r}: {refusal}")
                 rehome = (current, target)
         new_waits = _normalize_waits(waits_for) if waits_for is not None else None
+        new_decisions = _normalize_decisions(waits_on_decisions) if waits_on_decisions is not None else None
         if files_to_modify is not None:
             _refuse_structured_paths(files_to_modify)
         args = ["update", fid]
@@ -3392,7 +3458,13 @@ class BeadsBoard:
         # two slices would both say "Fixes #N" and the first merge closes the issue early.
         clear_source = isinstance(source_issue, str) and source_issue.strip().lower() in ("none", "clear", "-")
         set_source = (source_issue is not None and str(source_issue).strip()) or clear_source
-        if files_to_modify is not None or set_source or new_waits is not None or new_ledger is not None:
+        if (
+            files_to_modify is not None
+            or set_source
+            or new_waits is not None
+            or new_ledger is not None
+            or new_decisions is not None
+        ):
             # files_to_modify + source_issue + the requirement ledger SHARE the bead
             # `notes` field (labels can't carry the source's `/`/`#`, #101; the
             # ledger rides the same structured lines, #113), and `br update --notes`
@@ -3415,7 +3487,15 @@ class BeadsBoard:
             ledger = new_ledger if new_ledger is not None else (f.get("requirements") or [])
             # `br update --notes` replaces the WHOLE field, so carry the originating chat
             # (ADR 0131 P2b-3) forward — a files/source/ledger edit must never drop it.
-            notes = _render_notes(files, src, ledger, waits, f.get("origin_session") or "", **_merge_hold_notes_kw(f))
+            notes = _render_notes(
+                files,
+                src,
+                ledger,
+                waits,
+                f.get("origin_session") or "",
+                waits_on_decisions=new_decisions if new_decisions is not None else f.get("waits_on_decisions") or (),
+                **_merge_hold_notes_kw(f),
+            )
             args += [f"--notes={notes}"]
         if difficulty is not None:
             # difficulty rides as a single `diff:` label — replace any stale one (the
@@ -3450,6 +3530,7 @@ class BeadsBoard:
                 ("files_to_modify", files_to_modify is not None),
                 ("source_issue", bool(set_source)),
                 ("waits_for", new_waits is not None),
+                ("waits_on_decisions", new_decisions is not None),
                 ("difficulty", bool(difficulty and difficulty.strip())),
                 ("coder_timeout_s", card_timeout is not None),
                 ("foundation", bool(foundation)),
@@ -3724,7 +3805,7 @@ class BeadsBoard:
         return _graph_summary(project, list(rows.values()))
 
     def _ready_findings(self, f: dict, rows: list[dict] | None = None) -> dict:
-        """Every Ready-gate check that can be judged from the card and the board alone, ALL
+        """Every Ready-gate check from the card, board, and live host decisions, ALL
         of them, never stopping at the first (#455). Pure: it reads, it never writes.
 
         ``refusals`` are what ``mark_ready`` refuses on, each ``{gate, message, fix}``;
@@ -3740,7 +3821,7 @@ class BeadsBoard:
         ``_prepare_ready`` keeps it and ``ready_check`` reports the lane beside this."""
         fid = f["id"]
         files = [str(p) for p in f.get("files_to_modify") or [] if str(p).strip()]
-        refusals: list[dict] = []
+        refusals: list[dict] = _decision_refusals(f)
         advisories: list[dict] = []
         out: dict = {
             "refusals": refusals,
@@ -4201,6 +4282,7 @@ class BeadsBoard:
                         items,
                         f.get("waits_for") or (),
                         f.get("origin_session") or "",
+                        waits_on_decisions=f.get("waits_on_decisions") or (),
                         **_merge_hold_notes_kw(f),
                     ),
                 )
@@ -4340,14 +4422,32 @@ class BeadsBoard:
         self.comment(fid, _actor_comment("marked ready", audit_actor))
         return self.get_feature(fid)
 
-    def mark_designing(self, fid: str, note: str = "", *, audit_actor: str = "board-loop") -> dict:
+    def mark_designing(
+        self, fid: str, note: str = "", *, waits_on_decisions=None, audit_actor: str = "board-loop"
+    ) -> dict:
         """Park a pre-ready feature in the DESIGNING state (label) while its design/
         due-diligence is worked out — the optional waiting room in front of the M6
-        design gate. Purely informational; `mark_ready` still enforces the gate."""
+        design gate. Optional ``waits_on_decisions`` replaces the named decision waits;
+        omitted leaves them untouched. `mark_ready` enforces their answered state."""
         f = self._require(fid)
         if f["board_state"] not in ("backlog", "ready"):
             raise BoardError(f"can't mark designing from {f['board_state']!r}")
-        self._run("update", fid, "--add-label", LABEL_DESIGNING, "--remove-label", LABEL_READY)
+        args = ["update", fid, "--add-label", LABEL_DESIGNING, "--remove-label", LABEL_READY]
+        if waits_on_decisions is not None:
+            ids = _normalize_decisions(waits_on_decisions)
+            args.append(
+                "--notes="
+                + _render_notes(
+                    f.get("files_to_modify"),
+                    f.get("source_issue") or "",
+                    f.get("requirements") or (),
+                    f.get("waits_for") or (),
+                    f.get("origin_session") or "",
+                    waits_on_decisions=ids,
+                    **_merge_hold_notes_kw(f),
+                )
+            )
+        self._run(*args)
         self.comment(fid, _actor_comment(f"designing: {note}" if note else "designing", audit_actor))
         return self.get_feature(fid)
 
@@ -5895,6 +5995,7 @@ class BeadsBoard:
             f.get("requirements") or (),
             f.get("waits_for") or (),
             f.get("origin_session") or "",
+            waits_on_decisions=f.get("waits_on_decisions") or (),
             merge_hold_until=list(specs or ()),
             merge_hold_reason=reason if specs else "",
         )
@@ -6326,6 +6427,7 @@ class BeadsBoard:
                 items,
                 f.get("waits_for") or (),
                 f.get("origin_session") or "",
+                waits_on_decisions=f.get("waits_on_decisions") or (),
                 **_merge_hold_notes_kw(f),
             ),
         )
@@ -7111,6 +7213,7 @@ class BeadsBoard:
             # Publish gates (`waits_for`, gates.py): external conditions the loop checks
             # before it claims the card. [] for an ungated card.
             "waits_for": _waits_from_notes(bead.get("notes")),
+            "waits_on_decisions": _decisions_from_notes(bead.get("notes")),
             # The originating chat (ADR 0131 P2b-3): the chat the create tool bound the card
             # to — "" when the card predates the field or the host had no resolver. A block
             # page reads it to route the alert back to that chat (loop/drive._notify_operator).
