@@ -848,6 +848,30 @@ def _requirement_gate_diag_line(diag: dict) -> str:
     )
 
 
+def summary_fields(text: str) -> dict:
+    """Parse optional summary lines; the last occurrence wins, even if invalid.
+
+    Labels ignore case and surrounding whitespace. Only door has an enumerated
+    value; empty values and unrecognised doors are omitted. This does not gate PRs.
+    """
+    fields = {}
+    labels = {"intent": "intent", "door": "door", "cleanup": "cleanup", "manual verification": "manual_verification"}
+    for line in text.splitlines():
+        label, separator, value = line.strip().partition(":")
+        key = labels.get(label.strip().lower())
+        if not separator or key is None:
+            continue
+        value = value.strip()
+        if key == "door":
+            value = value.lower()
+            if value not in {"one-way", "two-way"}:
+                value = ""
+        fields.pop(key, None)
+        if value:
+            fields[key] = value
+    return fields
+
+
 def _pr_body(result: str, feature: dict) -> str:
     """The feature PR's description: the coder's ``## Summary`` section, never the
     raw output stream. Control-marker lines (``NO_TEST_NEEDED: …``) are dropped from
