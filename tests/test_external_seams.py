@@ -157,6 +157,7 @@ WORKTREE_SEAMS: dict[str, str] = {
     "pr_diff": "REAL",
     "pr_head_branch": "REAL",  # #716: pinned PR headRefName in tests/test_worktree_gh.py.
     "pr_head_sha": "REAL",
+    "pr_risk_facts": "REAL",  # Body and file change types against GitHub in test_worktree_gh.py.
     "pr_hold_facts": "REAL",  # Real GitHub hold facts in test_worktree_gh.py.
     "_gh_write": "REAL",  # Disposable PR-label round trip in test_worktree_gh.py.
     "pr_identity": "REAL",  # #402: the pinned PR, tests/test_attach_pr_gh_402.py (the real-gh CI job)
@@ -528,6 +529,7 @@ def test_worktree_coverage_contract_is_64_real_3_exempt_0_uncovered():
     # tests/test_fix_round_foreign_index_854.py.
     # The 67th–68th install and re-sync #880's base-branch push guard against a real bare
     # origin + clone in tests/test_base_branch_push_guard_880.py.
+    # The 69th reads risk evidence against real GitHub in test_worktree_gh.py.
     real = sorted(k for k, v in WORKTREE_SEAMS.items() if v == "REAL")
     exempt = sorted(k for k, v in WORKTREE_SEAMS.items() if v.startswith("EXEMPT: "))
     uncovered = sorted(k for k, v in WORKTREE_SEAMS.items() if v == "UNCOVERED")
@@ -537,7 +539,7 @@ def test_worktree_coverage_contract_is_64_real_3_exempt_0_uncovered():
         "(open_pr / close_pr / _promote_adopted_draft); every other worktree seam must be REAL. "
         f"Got EXEMPT={exempt}"
     )
-    assert len(real) == 68, f"expected 68 REAL worktree seams, got {len(real)}: {real}"
+    assert len(real) == 69, f"expected 69 REAL worktree seams, got {len(real)}: {real}"
     assert len(exempt) == 3, f"expected 3 EXEMPT worktree seams, got {len(exempt)}: {exempt}"
     assert uncovered == [], (
         f"no worktree seam may remain UNCOVERED after #361 S3 (MAX_UNCOVERED_WORKTREE=0): {uncovered}"

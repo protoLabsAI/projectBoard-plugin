@@ -2349,6 +2349,18 @@ class DriveMixin(HostDiskMixin):
             return ident.slug
         return feature.get("title") or ""
 
+    async def _record_coder_friction(self, fid: str, pr_url: str | None, lines: list) -> None:
+        """File each of the coder's ``## Friction`` bullets in the host friction ledger,
+        once per card and bullet (the key), so a retried drive does not file it again.
+        Side channel only: nothing here can fail the drive or touch the PR."""
+        for line in lines or ():
+            summary = f"coder friction: {host_friction.stable_phrase(line, drop=(fid,))}"
+            detail = f"card {fid} ({pr_url or 'no PR url'}): {line}"
+            try:
+                await asyncio.to_thread(host_friction.record, summary, detail, key=f"coder-friction|{fid}|{line}")
+            except Exception:  # noqa: BLE001 — friction is a side channel; never fail a published drive
+                log.debug("[project_board] %s coder friction record failed", fid, exc_info=True)
+
     async def _record_branch_slug(self, store, fid: str, slug: str) -> None:
         """Record the card's branch slug (#716) — best-effort: a `br` hiccup (or a store
         without the method) costs only the record, and the next drive records it then."""
@@ -2461,6 +2473,9 @@ class DriveMixin(HostDiskMixin):
         reset_here: dict[str, float] = {}
         wt = branch = None
         pr_url = None  # set once open_pr returns — the cancel paths below close it (#211)
+        # The coder's `## Friction` bullets from this drive's replies, filed in the host
+        # friction ledger once a PR opens or updates (never part of the PR body).
+        coder_friction: list[str] = []
         keep_wt = False  # reuse the worktree on a goal-fix retry (keep the impl; add tests)
         # Retained unpublished recovery progress survives provider retries and
         # restart until a gate requests a repair, which needs new progress.
@@ -2948,6 +2963,9 @@ class DriveMixin(HostDiskMixin):
                     # Preserve implementation context before any gate can request a repair.
                     from .. import pr_description
 
+                    for line in friction_lines(result or ""):
+                        if line not in coder_friction and len(coder_friction) < FRICTION_MAX_LINES:
+                            coder_friction.append(line)
                     await pr_description.record(
                         wt,
                         fid,
@@ -3357,6 +3375,7 @@ class DriveMixin(HostDiskMixin):
                             why="it finished and published, but the card had moved on",
                         )
                         return
+                    await self._record_coder_friction(fid, pr_url, coder_friction)
                 except worktree.IntegrationRequired as exc:
                     # Preserve the merge index and unique edits. Recovery is not a review/CI round.
                     from .prompt import integration_feedback

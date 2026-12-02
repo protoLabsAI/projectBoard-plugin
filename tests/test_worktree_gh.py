@@ -656,3 +656,37 @@ async def test_gh_write_label_round_trip(gh_fixture, monkeypatch):
         # Deleting the unique repo label also detaches it if an assertion failed.
         ok, detail = await worktree._gh_write("label", "delete", label, "--yes", cwd=cwd)
         assert ok, detail
+
+
+@requires_gh
+async def test_pr_risk_facts_matches_real_github(gh_fixture):
+    """Validate GraphQL risk evidence against independent PR and REST file reads."""
+    from conftest import _gh_setup_json
+
+    raw = _gh_setup_json("pr", "view", gh_fixture.url, "--json", "body,changedFiles", cwd=gh_fixture.repo_dir)
+    facts = await worktree.pr_risk_facts(gh_fixture.url, cwd=gh_fixture.repo_dir)
+    if raw["changedFiles"] > 100:
+        assert facts is None, "Incomplete file connections must require human inspection"
+        return
+    files = _gh_setup_json(
+        "api",
+        f"repos/{gh_fixture.slug}/pulls/{gh_fixture.number}/files?per_page=100",
+        "--jq",
+        "{files: .}",
+        cwd=gh_fixture.repo_dir,
+    )["files"]
+    change_types = {
+        "added": "ADDED",
+        "modified": "MODIFIED",
+        "removed": "DELETED",
+        "renamed": "RENAMED",
+        "copied": "COPIED",
+        "changed": "CHANGED",
+        "unchanged": "UNCHANGED",
+    }
+    assert facts is not None, "The real GraphQL body/file query must succeed"
+    assert facts["body"] == raw["body"]
+    assert len(facts["files"]) == raw["changedFiles"] == len(files)
+    assert {file["path"]: file["changeType"] for file in facts["files"]} == {
+        file["filename"]: change_types[file["status"]] for file in files
+    }
