@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 
 from .. import block_pages, external_review, merge_state_hold, review_coverage_hold, work_locations
 from ._common import *  # noqa: F401,F403 — share the loop kernel namespace
-from .. import host_friction
+from .. import host_friction, risk_hold
 from .drive import _recorded_reset, _text_reset
 from .. import _TERMINAL_STATES
 
@@ -2229,6 +2229,8 @@ class ReconcileMixin(WorktreeCleanup):
         phrase; the caller logs them at debug so a parked PR is explainable, not
         mysterious. Order: the cheap board reads first, GitHub last."""
         fid = feature["id"]
+        enabled, paths = risk_hold.settings(self.cfg, feature, self._project_cfg(feature))
+        risk_hold.record(feature, pr_url, paths, "")
         labels = set(feature.get("labels") or [])
         # The board-side half is shared with the PM-facing `next_action` (#208,
         # store.merge_posture) — one decoding of the review sub-state labels. No head is
@@ -2289,6 +2291,16 @@ class ReconcileMixin(WorktreeCleanup):
         freeze = await self._release_freeze_evidence(feature, pr_url, repo)
         if freeze:
             return [f"{RELEASE_FREEZE_BLOCKER} ({freeze})"]
+        if enabled:
+            facts = await worktree.pr_risk_facts(pr_url, cwd=repo)
+            reason = (
+                "risk assessment unavailable or incomplete"
+                if facts is None
+                else risk_hold.reason(facts["body"], facts["files"], paths)
+            )
+            if reason:
+                risk_hold.record(feature, pr_url, paths, reason)
+                return [f"{risk_hold.ACTION} ({reason})"]
         return []
 
     async def _release_freeze_evidence(self, feature: dict, pr_url: str, repo: str) -> str:

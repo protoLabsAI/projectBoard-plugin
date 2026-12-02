@@ -587,6 +587,24 @@ class DriveMixin(HostDiskMixin):
                         difficulty_tiers=override,
                     )
                     changed["difficulty_tiers"] = (old, override)
+        # YAML/project risk policy is live; list overrides replace rather than extend.
+        for key in ("risk_hold", "risk_paths"):
+            if key not in section:
+                continue
+            try:
+                value = section[key]
+                if key == "risk_hold":
+                    value = _knob_bool(section, key, False)
+                elif not isinstance(value, list) or not all(isinstance(p, str) for p in value):
+                    raise ValueError("risk_paths must be a list of glob strings")
+                else:
+                    value = list(value)
+            except (TypeError, ValueError):
+                log.warning("[project_board] reload: malformed %s — keeping current risk policy", key)
+                continue
+            if value != self.cfg.get(key):
+                changed[key] = (self.cfg.get(key), value)
+                self.cfg[key] = value
         for key in LIVE_KNOBS:
             if key not in section:
                 continue

@@ -59,7 +59,7 @@ from urllib.request import urlopen
 
 from . import _TERMINAL_STATES, br_fetch, work_locations, work_snapshot
 from . import gates as publish_gates
-from . import merge_state_hold, release_freeze, review_coverage_hold
+from . import merge_state_hold, release_freeze, review_coverage_hold, risk_hold
 from .projects import IMPLICIT_MARKER, canonical_tier, normalize_coder_tiers
 
 log = logging.getLogger("protoagent.plugins.project_board")
@@ -7412,6 +7412,7 @@ def merge_posture(
     is_draft: bool | None = None,
     merged_verify_max: int = 0,
     head_sha: str = "",
+    risk_config: dict | None = None,
 ) -> dict:
     """Decode an in_review feature's review/merge sub-state from its labels + the
     board's merge posture — pure, no GitHub read. ``is_draft`` (or a ``pr_draft``
@@ -7423,6 +7424,10 @@ def merge_posture(
     exhausted`` instead of ``auto-merge pending`` — the auto-merge edge is stuck on a
     stale ``merged-verified`` stamp the loop has stopped refreshing. Default 0 leaves
     the projection exactly as before (no exhaustion state).
+
+    ``risk_config`` opts the listing into the last merge-edge risk evidence using
+    the current project policy. The merge edge omits it so cached display evidence
+    never prevents a fresh GitHub assessment.
 
     Returns ``{"blockers", "next_action", "awaiting_merge", "next_action_hint"}``:
 
@@ -7526,6 +7531,13 @@ def merge_posture(
         out["next_action_hint"] = (
             f"auto_merge is off — merge {'#' + n if n else 'the PR'} or turn it on in Settings ▸ Project Board"
         )
+    if risk_config is not None and out["next_action"] == NEXT_ACTION_AUTO_MERGE_PENDING:
+        enabled, paths = risk_hold.settings(risk_config, feature)
+        reason = risk_hold.evidence(feature, paths) if enabled else ""
+        if reason:
+            out["blockers"].append(f"{risk_hold.ACTION} ({reason})")
+            out["next_action"] = risk_hold.ACTION
+            out["next_action_hint"] = f"Merge {feature.get('pr_url') or 'the PR'} by hand: {reason}"
     return out
 
 
@@ -7916,7 +7928,9 @@ def annotate_next_action(feats: list[dict], cfg: dict, *, is_driven=None) -> lis
                 f["awaiting_merge"] = posture["awaiting_merge"]
                 f["next_action_hint"] = posture["next_action_hint"]
             continue
-        posture = merge_posture(f, auto_merge=auto_merge, review_gate=review_gate, merged_verify_max=merged_verify_max)
+        posture = merge_posture(
+            f, auto_merge=auto_merge, review_gate=review_gate, merged_verify_max=merged_verify_max, risk_config=cfg
+        )
         if not posture["next_action"]:
             # #347: a coding card in an active review-fix round (bounced + requeued,
             # changes-requested riding the requeue) — re-driving a fix. Else #406: a card
@@ -7933,6 +7947,7 @@ def annotate_next_action(feats: list[dict], cfg: dict, *, is_driven=None) -> lis
             NEXT_ACTION_AUTO_MERGE_PENDING,
             NEXT_ACTION_MERGED_VERIFY_EXHAUSTED,
             NEXT_ACTION_DRAFT,
+            risk_hold.ACTION,
         ):
             posture = {"next_action": NEXT_ACTION_CI_FAILING, "awaiting_merge": False, "next_action_hint": ""}
         elif posture["next_action"] == NEXT_ACTION_AUTO_MERGE_PENDING:

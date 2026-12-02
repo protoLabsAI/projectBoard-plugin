@@ -3849,6 +3849,60 @@ async def pr_identity(pr_url: str, *, cwd: str = ".") -> dict:
     }
 
 
+async def pr_risk_facts(pr_url: str, *, cwd: str = ".") -> dict | None:
+    """One bounded read of body and file change types. Incomplete reads fail closed.
+
+    GitHub caps connections at 100 nodes; larger PRs require human inspection.
+    """
+    slug, number = _parse_pr(pr_url)
+    owner, _, repo = (slug or "").partition("/")
+    if not owner or not repo or not number:
+        return None
+    query = """query($owner:String!, $repo:String!, $number:Int!) {
+      repository(owner:$owner, name:$repo) { pullRequest(number:$number) {
+        body files(first:100) { nodes { path changeType } pageInfo { hasNextPage } }
+      } }
+    }"""
+    try:
+        rc, out, _ = await _gh_read(
+            _gh(
+                "api",
+                "graphql",
+                "-f",
+                f"query={query}",
+                "-F",
+                f"owner={owner}",
+                "-F",
+                f"repo={repo}",
+                "-F",
+                f"number={number}",
+                cwd=cwd,
+            )
+        )
+        if rc:
+            return None
+        data = json.loads(out)
+        if data.get("errors"):
+            return None
+        pr = data["data"]["repository"]["pullRequest"]
+        files = pr["files"]
+        if files["pageInfo"]["hasNextPage"] is not False:
+            return None
+        nodes = files["nodes"]
+        if not isinstance(pr["body"], str) or not isinstance(nodes, list):
+            return None
+        if any(
+            not isinstance(f, dict)
+            or not isinstance(f.get("path"), str)
+            or f.get("changeType") not in {"ADDED", "MODIFIED", "DELETED", "RENAMED", "COPIED", "CHANGED", "UNCHANGED"}
+            for f in nodes
+        ):
+            return None
+        return {"body": pr["body"], "files": nodes}
+    except (WorktreeError, OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
 async def pr_merge_info(pr_url: str, *, cwd: str = ".") -> dict:
     """ONE ``gh pr view`` read of the merge-relevant PR facts:
     ``{"mergeStateStatus": str, "isDraft": bool | None}``. ``mergeStateStatus`` is

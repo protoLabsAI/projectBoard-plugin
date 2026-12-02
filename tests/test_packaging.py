@@ -347,6 +347,9 @@ def test_manifest_settings_are_truthful_about_live_vs_restart_apply():
         # (settings_api keeps it in its allowlist by hand) and still restart-only.
         "loop_enabled",
         *page_owned,
+        # Risk policy is live through YAML/project reload, with no new console surface.
+        "risk_hold",
+        "risk_paths",
         # Structural/machine routing belongs in the Projects editor or YAML.
         "project",
         "repo",

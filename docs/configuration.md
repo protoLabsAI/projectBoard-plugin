@@ -14,7 +14,7 @@ list — so an undocumented knob cannot be added quietly.
 
 **`· YAML only`** marks a key the Settings UI cannot edit: it is absent from
 `protoagent.plugin.yaml`'s schema, so `POST /api/settings` refuses it and the console
-never renders it. **41 of 100 keys are in this state, including `coders` and `projects`** —
+never renders it. **41 of 102 keys are in this state, including `coders` and `projects`** —
 the two you must set for a multi-repo board. Edit
 `~/.protoagent/<instance>/config/langgraph-config.yaml` directly, then restart.
 
@@ -441,6 +441,8 @@ The gates between a green build and main.
 | `require_complete_review` | `False` | reload **· YAML only** |
 | `review_summon_handle` | `"vera"` | reload **· YAML only** |
 | `auto_merge` | `False` | live |
+| `risk_hold` | `false` (hold one-way doors, sensitive paths and deletions for human merge) | live |
+| `risk_paths` | `["**/auth/**", "**/*secret*", "**/*billing*", "**/migrations/**", "**/*migration*"]`; project override replaces this list | live |
 
 `ci_rerun_max` is how many times a red PR's failed GitHub Actions jobs are rerun per PR head
 before `ci_fix_max` spends a coder fix round on them (#487). A flaky job is not the coder's bug.
