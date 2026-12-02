@@ -211,11 +211,11 @@ class _Store:
     def list_features(self, state=None):
         return [dict(f) for f in self.ready] if state == "ready" else []
 
-    def flag_blocked(self, fid, reason, category="", *, automatic=False):
+    def flag_blocked(self, fid, reason, category="", *, automatic=False, audit_actor="board-loop"):
         self.calls.append(("flag_blocked", fid, reason))
         self.ready = [f for f in self.ready if f["id"] != fid]
 
-    def clear_blocked(self, fid):
+    def clear_blocked(self, fid, *, audit_actor="board-loop"):
         self.calls.append(("clear_blocked", fid))
 
     def comment(self, fid, text):

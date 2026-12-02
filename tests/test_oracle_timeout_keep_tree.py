@@ -284,7 +284,7 @@ class _SalvageStore(FakeLoopStore):
     def get_feature(self, fid):
         return dict(self._card)
 
-    def clear_blocked(self, fid):
+    def clear_blocked(self, fid, *, audit_actor="board-loop"):
         self.calls.append(("clear_blocked", fid))
         self._card = {**self._card, "blocked": False, "board_state": "in_progress"}
         return dict(self._card)

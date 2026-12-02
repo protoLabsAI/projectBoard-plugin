@@ -57,7 +57,7 @@ def test_an_unblock_drops_the_blocks_class_and_keeps_the_earned_tiers(tmp_path):
         assert f["board_state"] == "ready" and not f["blocked"], cls
         assert _classes(f) == [] and f["blocked_class"] == "", f"{cls}: the class outlived its block"
         assert "tier:reasoning" in f["labels"], f"{cls}: an unblock must never touch the earned tiers"
-        assert f"unblocked — cleared blocked-class:{cls}" in board.feature_comments(fid)
+        assert f"unblocked — cleared blocked-class:{cls}\nactor: board-loop" in board.feature_comments(fid)
 
 
 @requires_br

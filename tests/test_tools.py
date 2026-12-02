@@ -238,6 +238,7 @@ class _RoundTripStore:
         foundation=None,
         source_issue=None,
         priority=None,
+        audit_actor="board-loop",
     ):
         if title is not None:
             self.f["title"] = title

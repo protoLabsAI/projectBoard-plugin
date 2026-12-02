@@ -135,7 +135,7 @@ def test_hold_with_until_stores_spec_and_get_feature_shows_its_verdict(make_boar
     assert f"merge-hold-until: {SPEC}" in fake.notes().splitlines()
     # the other structured lines are carried forward, not wiped
     assert "a.py" in fake.notes().splitlines() and "source-issue: o/r#9" in fake.notes().splitlines()
-    assert fake.comments() == [f"merge-hold set: after o/r#31 (until {SPEC})"]
+    assert fake.comments() == [f"merge-hold set: after o/r#31 (until {SPEC})\nactor: unknown"]
 
     got = json.loads(_tool("board_get_feature").invoke({"feature_id": "bd-1"}))
     assert got["merge_hold"] is True
@@ -242,7 +242,7 @@ def test_rehold_replaces_reason_and_until_with_one_audit_comment(make_board):
 def test_rehold_reason_only_change_on_conditional_hold(make_board):
     board = _held_board(make_board, reason="old")
     board.set_merge_hold("bd-1", "new", until=SPEC)
-    assert board._run.comments()[-1] == "merge-hold updated: reason 'old' → 'new'"
+    assert board._run.comments()[-1] == "merge-hold updated: reason 'old' → 'new'\nactor: board-loop"
 
 
 def test_rehold_adds_until_to_a_plain_hold(make_board):
@@ -283,17 +283,17 @@ def test_plain_hold_and_release_unchanged(make_board, pr_state):
     board = make_board(_FakeBr([_bead(status="in_progress", labels=["in-review", "review-clean"])]))
     fake = board._run
     board.set_merge_hold("bd-1", "QA by hand")
-    assert fake.comments() == ["merge-hold set: QA by hand"]
+    assert fake.comments() == ["merge-hold set: QA by hand\nactor: board-loop"]
     assert not any(str(a).startswith("--notes=") for c in fake.calls for a in c)
     f = board.get_feature("bd-1")
     assert f["merge_hold_until"] == []
     assert merge_posture(f, auto_merge=True, review_gate=True)["next_action"] == NEXT_ACTION_MERGE_HOLD
 
     board.set_merge_hold("bd-1", "different reason")  # plain re-hold stays a no-op (#532)
-    assert fake.comments() == ["merge-hold set: QA by hand"]
+    assert fake.comments() == ["merge-hold set: QA by hand\nactor: board-loop"]
 
     board.release_merge_hold("bd-1")
-    assert fake.comments()[-1] == "merge-hold released"
+    assert fake.comments()[-1] == "merge-hold released\nactor: board-loop"
     assert store.LABEL_MERGE_HOLD not in fake.labels()
     assert pr_state["calls"] == 0  # nothing to evaluate
 

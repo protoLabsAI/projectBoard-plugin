@@ -322,9 +322,9 @@ def test_the_tools_pass_the_new_arguments_only_when_given(monkeypatch):
     _tool("board_create_task").invoke({"title": "T"})
     assert "idempotency_key" not in seen["create"]
     _tool("board_cancel_feature").invoke({"feature_id": "bd-1", "reason": "r"})
-    assert seen["cancel"] == {}
+    assert seen["cancel"] == {"audit_actor": "unknown"}
     _tool("board_cancel_feature").invoke({"feature_id": "bd-1", "duplicate_of": "bd-2"})
-    assert seen["cancel"] == {"duplicate_of": "bd-2"}
+    assert seen["cancel"] == {"duplicate_of": "bd-2", "audit_actor": "unknown"}
 
 
 def test_lookup_avoids_combined_br_filters_and_orders_actual_matches(tmp_path, monkeypatch):

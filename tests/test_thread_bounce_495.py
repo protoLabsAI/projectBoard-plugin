@@ -138,7 +138,7 @@ class _Store:
         self.state = "ready"
         return self._feature()
 
-    def flag_blocked(self, fid, reason, category="", *, automatic=False):
+    def flag_blocked(self, fid, reason, category="", *, automatic=False, audit_actor="board-loop"):
         self.calls.append(("flag_blocked", reason, category))
         self.state = "blocked"
         return self._feature()

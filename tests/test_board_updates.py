@@ -555,7 +555,8 @@ def test_a_terminal_block_needs_a_reason(make_board, monkeypatch):
     assert not [c for c in br.calls if c[0] == "update"]
 
 
-def test_a_transient_block_stays_lenient_without_a_reason(make_board, monkeypatch):
+@pytest.mark.parametrize("automatic", [False, True])
+def test_a_transient_block_stays_lenient_without_a_reason(make_board, monkeypatch, automatic):
     """Deliberately asymmetric: the sweep clears a transient block on its own, so a
     missing reason costs a retry rather than a permanent park."""
     br = _StatefulBr({})
@@ -563,9 +564,10 @@ def test_a_transient_block_stays_lenient_without_a_reason(make_board, monkeypatc
     monkeypatch.setattr(board, "_require", lambda fid: {"id": fid, "labels": [], "issue_type": "feature"})
     monkeypatch.setattr(board, "get_feature", lambda fid: {"id": fid})
 
-    board.flag_blocked("bd-x", "", category="transient")
+    board.flag_blocked("bd-x", "", category="transient", automatic=automatic)
 
     assert [c for c in br.calls if c[0] == "update"]
+    assert not [c for c in br.calls if c[:2] == ("comments", "add")]
 
 
 def test_a_terminal_block_with_a_reason_is_recorded(make_board, monkeypatch):
@@ -580,5 +582,10 @@ def test_a_terminal_block_with_a_reason_is_recorded(make_board, monkeypatch):
     # which swallows a failed write — and BEFORE the label (#404): a block is never
     # recorded without its reason.
     calls = [c[0] for c in br.calls]
-    assert ("comments", "add", "bd-x", "blocked: the gate command does not exist on this repo") in br.calls
+    assert (
+        "comments",
+        "add",
+        "bd-x",
+        "blocked: the gate command does not exist on this repo\nactor: board-loop",
+    ) in br.calls
     assert calls.index("comments") < calls.index("update")

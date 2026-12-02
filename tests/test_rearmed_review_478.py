@@ -41,6 +41,10 @@ class MemoryBoard(BeadsBoard):
         return [feature] if state is None or feature["board_state"] == state else []
 
     def _run(self, *args, **kwargs):
+        if args[:2] == ("comments", "add"):
+            assert args[2] == FID
+            self.bead["comments"].append({"text": args[3]})
+            return
         assert args[:2] == ("update", FID)
         for i, arg in enumerate(args):
             if arg == "--remove-label":
@@ -168,13 +172,21 @@ async def test_live_owner_prevents_duplicate_review(setup_review, monkeypatch):
     assert FID not in loop._review_tasks
 
 
-def test_unblocked_reason_is_empty_but_history_survives():
+@pytest.mark.parametrize("block_class", [None, "terminal"])
+def test_unblocked_reason_is_empty_but_history_survives(block_class):
     board = MemoryBoard()
     board.bead["comments"] = [{"text": "blocked: first failure"}, {"text": "blocked: latest failure"}]
     board.bead["labels"].append("blocked")
+    if block_class:
+        board.bead["labels"].append(f"blocked-class:{block_class}")
     assert board.get_feature(FID)["blocked_reason"] == "latest failure"
     assert board.clear_blocked(FID)["blocked_reason"] == ""
-    assert len(board.bead["comments"]) == 2
+    note = f"unblocked — cleared blocked-class:{block_class}" if block_class else "unblocked"
+    assert board.bead["comments"] == [
+        {"text": "blocked: first failure"},
+        {"text": "blocked: latest failure"},
+        {"text": f"{note}\nactor: board-loop"},
+    ]
     board.bead["labels"].append("blocked")
     board.bead["comments"].append({"text": "blocked: new failure"})
     assert board.get_feature(FID)["blocked_reason"] == "new failure"

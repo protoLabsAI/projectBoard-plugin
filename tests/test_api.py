@@ -116,15 +116,15 @@ class FakeStore:
     def remove_dependency(self, fid, dep):
         return self._rec("remove_dependency", fid, dep)
 
-    def mark_ready(self, fid):
+    def mark_ready(self, fid, *, audit_actor="board-loop"):
         if fid == "bad":
             raise BoardError("Ready gate: missing spec")
         return self._rec("mark_ready", fid)
 
-    def flag_blocked(self, fid, reason, category=""):
+    def flag_blocked(self, fid, reason, category="", *, audit_actor="board-loop"):
         return self._rec("flag_blocked", fid, reason, category)
 
-    def clear_blocked(self, fid):
+    def clear_blocked(self, fid, *, audit_actor="board-loop"):
         return self._rec("clear_blocked", fid)
 
     def cancel_feature(self, fid, reason=""):

@@ -100,13 +100,14 @@ def test_delete_with_force_releases_and_audits_like_the_tool(make_board, monkeyp
     route_note = board._run.comments()[-1]
     assert "override" in route_note and SPEC in route_note
 
-    # The tool's forced release on an identical card writes the same audit comment.
+    # The tool's forced release writes the same audit text with its own actor.
     twin = _board(make_board)
     twin.set_merge_hold("bd-1", "after o/r#31", until=SPEC)
     _wire(twin, monkeypatch)
     gates.reset_cache()
     json.loads(_tool("board_release_merge_hold").invoke({"feature_id": "bd-1", "force": True}))
-    assert twin._run.comments()[-1] == route_note
+    assert route_note.endswith("\nactor: board-loop")
+    assert twin._run.comments()[-1] == route_note.removesuffix("\nactor: board-loop") + "\nactor: unknown"
 
 
 def test_delete_force_false_string_is_not_force(make_board, monkeypatch, pr_open):
@@ -147,7 +148,7 @@ def test_delete_passes_the_supplied_npm_token_to_the_release_check(make_board, m
     assert r.status_code == 200, r.text
     assert seen[-1] == "s3cret"
     assert store.LABEL_MERGE_HOLD not in board._run.labels()
-    assert board._run.comments()[-1] == f"merge-hold released (until met: {NPM_SPEC})"
+    assert board._run.comments()[-1] == f"merge-hold released (until met: {NPM_SPEC})\nactor: board-loop"
 
 
 def test_delete_without_token_falls_back_to_the_configured_npm_token(make_board, monkeypatch):
@@ -181,7 +182,9 @@ def test_post_with_until_stores_the_condition_like_the_tool(make_board, monkeypa
         assert via_route[key] == via_tool[key]
     assert via_route["merge_hold_until_specs"] == [SPEC]
     assert board._run.notes() == twin._run.notes()
-    assert board._run.comments() == twin._run.comments()
+    note = f"merge-hold set: after o/r#31 (until {SPEC})"
+    assert board._run.comments() == [note + "\nactor: board-loop"]
+    assert twin._run.comments() == [note + "\nactor: unknown"]
 
 
 def test_reason_only_repost_keeps_the_condition(make_board, monkeypatch):
@@ -201,7 +204,10 @@ def test_reason_only_repost_keeps_the_condition(make_board, monkeypatch):
     assert r.status_code == 200
     f = board.get_feature("bd-1")
     assert f["merge_hold_until_specs"] == [SPEC] and f["merge_hold_reason"] == "after o/r#31 and QA"
-    assert board._run.comments()[-1] == "merge-hold updated: reason 'after o/r#31' → 'after o/r#31 and QA'"
+    assert (
+        board._run.comments()[-1]
+        == "merge-hold updated: reason 'after o/r#31' → 'after o/r#31 and QA'\nactor: board-loop"
+    )
     assert len(board._run.comments()) == n + 1
 
 

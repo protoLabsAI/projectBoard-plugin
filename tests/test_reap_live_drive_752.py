@@ -113,7 +113,7 @@ class FakeStore:
         self.cleared.append((fid, kinds))
         return deepcopy(self.feature)
 
-    def flag_blocked(self, fid, reason, category="", *, automatic=False):
+    def flag_blocked(self, fid, reason, category="", *, automatic=False, audit_actor="board-loop"):
         self.feature["board_state"] = "blocked"
         self.blocked.append(reason)
         return deepcopy(self.feature)

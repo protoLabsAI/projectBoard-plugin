@@ -115,7 +115,7 @@ def test_mark_ready_reply(make_board, monkeypatch, with_graph):
     if with_graph:
         cards += [_card("B", [], deps=["A"]), _card("C", [], deps=["B"])]
     _wire(monkeypatch, board, cards)
-    monkeypatch.setattr(board, "mark_ready", lambda _: cards[0])
+    monkeypatch.setattr(board, "mark_ready", lambda _, **kwargs: cards[0])
     monkeypatch.setattr("project_board.store.get_store", lambda **kwargs: board)
     tool = next(t for t in _board_tools({}) if t.name == "board_mark_ready")
     reply = json.loads(tool.invoke({"feature_id": "A"}))

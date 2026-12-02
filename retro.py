@@ -66,7 +66,14 @@ def mine_feature(feat: dict) -> dict:
             continue
         b = _BLOCKED_RE.match(t)
         if b:
-            blocked_reason = b.group(1).strip()
+            reason_text = b.group(1)
+            # Match the store projection: actor provenance is not failure text,
+            # and any work-location context following it must survive.
+            body, marker, tail = reason_text.rpartition("\nactor: ")
+            if marker:
+                _, sep, rest = tail.partition("\n")
+                reason_text = body + (sep + rest if sep else "")
+            blocked_reason = reason_text.strip()
     # Classify the per-ATTEMPT outcomes (the granular failure signal). The terminal
     # `blocked:` summary usually just echoes the last attempt, so it's only the
     # fallback class source when a feature blocked with no attempt recorded at all.
