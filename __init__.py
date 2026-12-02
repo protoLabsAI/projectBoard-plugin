@@ -1100,6 +1100,7 @@ def _board_tools(cfg: dict, registry=None):
         source_issue: str = "",
         priority: int | None = None,
         waits_for: str = "",
+        waits_on_decisions: str = "",
         project: str = "",
         coder_timeout_s: float | str | None = None,
         state: Annotated[Any, InjectedState] = None,
@@ -1108,7 +1109,7 @@ def _board_tools(cfg: dict, registry=None):
         cancel and recreate). Only non-empty args are written. `files_to_modify` REPLACES the list
         (mark created files `(new)`, e.g. `.changeset/x.md (new)`). `depends_on` ADDS edges
         (board_remove_dependency removes them); `foundation=True` sets the flag, never clears it.
-        `source_issue` / `waits_for` replace the value; `none` clears it. `priority` None leaves
+        `source_issue` / `waits_for` / `waits_on_decisions` replace the value; `none` clears it. `priority` None leaves
         it. `project` re-homes the card, allowed only while backlog/ready with no PR and never
         dispatched. `coder_timeout_s` sets the card's own coder time budget in seconds (a
         positive number); empty leaves it. The reply carries the same `ready_check` dry run as
@@ -1145,6 +1146,9 @@ def _board_tools(cfg: dict, registry=None):
             project = _strip_wrapping_quotes(project).strip()
             if project:
                 update_kw["project"] = project
+            decisions = _strip_wrapping_quotes(waits_on_decisions).strip()
+            if decisions:
+                update_kw["waits_on_decisions"] = decisions
             waits_for = _strip_wrapping_quotes(waits_for).strip()
             if waits_for:
                 clear = waits_for.lower() in ("none", "clear", "-")
@@ -1271,6 +1275,7 @@ def _board_tools(cfg: dict, registry=None):
                 # or a single-repo board with no `projects:` map.
                 "project": f.get("project", ""),
                 "waits_for": f.get("waits_for", []),
+                "waits_on_decisions": f.get("waits_on_decisions", []),
                 **({"gates": f.get("gates", [])} if f.get("waits_for") else {}),
                 **(
                     {"next_action": f["next_action"], "next_action_hint": f.get("next_action_hint", "")}
@@ -1428,15 +1433,25 @@ def _board_tools(cfg: dict, registry=None):
             return f"Error: {exc}"
 
     @tool
-    def board_mark_designing(feature_id: str, note: str = "", state: Annotated[Any, InjectedState] = None) -> str:
+    def board_mark_designing(
+        feature_id: str, note: str = "", state: Annotated[Any, InjectedState] = None, waits_on_decisions: str = ""
+    ) -> str:
         """Park a backlog (or ready) feature ON PURPOSE while its design is worked out —
         the DESIGNING state (#406). A parked card is not "stranded": the board stops naming
         it `dependencies closed — promote` once its dependencies close, and the puller never
         claims it. `note` says why (recorded on the card). Unpark it with board_mark_ready,
-        which runs the Ready gate as usual."""
+        which runs the Ready gate as usual. `waits_on_decisions` records comma-separated
+        decision ids; each must be answered in the host decision store before Ready."""
         try:
             f = get_store(**store_kw).mark_designing(
-                feature_id, _strip_wrapping_quotes(note), audit_actor=_resolve_actor(state)
+                feature_id,
+                _strip_wrapping_quotes(note),
+                audit_actor=_resolve_actor(state),
+                **(
+                    {"waits_on_decisions": _strip_wrapping_quotes(waits_on_decisions)}
+                    if waits_on_decisions.strip()
+                    else {}
+                ),
             )
             return json.dumps({"id": f["id"], "state": f["board_state"], "designing": True})
         except BoardError as exc:
