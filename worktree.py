@@ -1856,7 +1856,9 @@ async def restore_worktree_environment(wt: str, cmd: str, *, env: dict | None, t
 
 
 def missing_js_dependencies(worktree: str, cmd: str = "") -> str:
-    """Diagnose only; fresh-tree installs remain opt-in."""
+    """Diagnose only; fresh-tree installs remain opt-in. No tree (``None``/``""``) → ``""``."""
+    if not worktree:
+        return ""
     try:
         if (cmd or "").strip() or os.path.isdir(os.path.join(worktree, "node_modules")):
             return ""
@@ -1866,7 +1868,7 @@ def missing_js_dependencies(worktree: str, cmd: str = "") -> str:
         ):
             if os.path.isfile(os.path.join(worktree, lock)):
                 return f"{lock} exists but node_modules is missing; run `{install}` in {worktree}."
-    except OSError:
+    except (OSError, TypeError, ValueError):  # a diagnostic must never raise into the build
         pass
     return ""
 

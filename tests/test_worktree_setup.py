@@ -226,6 +226,17 @@ async def test_probe_failure_is_best_effort(tmp_path):
     assert "sample_pkg" in await worktree.prepare_worktree(str(wt), "true", env=_ENV, timeout=5)
 
 
+@pytest.mark.parametrize("wt", [None, ""])
+async def test_missing_tree_diagnostics_never_raise(wt):
+    """A build whose worktree creation handed back no path (wt=None) must still run:
+    the no-setup_cmd JS diagnostic reports nothing instead of raising into _drive."""
+    from project_board.loop import BoardLoop
+
+    assert worktree.missing_js_dependencies(wt) == ""
+    assert worktree.worktree_environment(wt) == ""
+    assert await BoardLoop({})._prepare_tree(wt, {"id": "no-tree"}) == ""
+
+
 def test_gate_only_environment_block():
     from project_board.loop import BoardLoop
 
