@@ -204,6 +204,14 @@ class PromptMixin:
         """Include queued route feedback without consuming it before prompt construction."""
         return bool(self._ci_feedback.get(fid) or _PENDING_FEEDBACK.get(fid))
 
+    def _worktree_environment(self, wt: str, feature: dict, prompt: str = "") -> str:
+        block = worktree.worktree_environment(
+            wt,
+            setup_cmd=self._setup_cmd_for(feature),
+            reason=getattr(self, "_worktree_setup_reasons", {}).get(wt, ""),
+        )
+        return worktree.append_worktree_environment(prompt, block)
+
     def _build_prompt(
         self,
         feature: dict,
@@ -212,6 +220,7 @@ class PromptMixin:
         resume_note: str = "",
         carried_feedback: str = "",
         findings_capture: list[str] | None = None,
+        worktree_path: str = "",
     ) -> str:
         """An imperative, fully-specified instruction (ProtoMaker discipline). A
         passive 'implement this feature' + a vague spec makes a coder produce
@@ -561,6 +570,9 @@ class PromptMixin:
             _PENDING_FEEDBACK.pop(fid, None)
         elif pending and _PENDING_FEEDBACK.get(fid, "").startswith(pending + "\n\n"):
             _PENDING_FEEDBACK[fid] = _PENDING_FEEDBACK[fid][len(pending) + 2 :]
+        prompt += worktree.worktree_environment(gate_cmd=self._local_gate_cmd_for(feature))
+        if worktree_path:
+            prompt = self._worktree_environment(worktree_path, feature, prompt)
         return prompt
 
 

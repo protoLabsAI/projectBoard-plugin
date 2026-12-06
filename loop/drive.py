@@ -2817,7 +2817,7 @@ class DriveMixin(HostDiskMixin):
                             coder_seam.dispatch_coder_tapped(
                                 coder,
                                 wt,
-                                prompt,
+                                self._worktree_environment(wt, feature, prompt),
                                 fid=fid,
                                 gen=1,
                                 tier=tier,
@@ -2949,7 +2949,13 @@ class DriveMixin(HostDiskMixin):
                             recovery_before = await worktree.recovery_edit_state(wt)
                         result = await self._dispatch_captured(
                             coder_seam.dispatch_coder_tapped(
-                                coder, wt, prompt, fid=fid, gen=1, tier=tier, timeout=self._coder_timeout_for(feature)
+                                coder,
+                                wt,
+                                self._worktree_environment(wt, feature, prompt),
+                                fid=fid,
+                                gen=1,
+                                tier=tier,
+                                timeout=self._coder_timeout_for(feature),
                             )
                         )  # taps live monitor (#84); reaps subprocess; CoderTimeout if it overruns
                     # #258 barrier: any record_gens/record_verified write-backs the
@@ -5078,12 +5084,19 @@ class DriveMixin(HostDiskMixin):
         Pending promotion setup is strict and raises an infrastructure error first."""
         await self._restore_promoted_environment(wt, feature)
         cmd = self._setup_cmd_for(feature) if feature is not None else self.setup_cmd
-        if not cmd:
+        if not hasattr(self, "_worktree_setup_reasons"):
+            self._worktree_setup_reasons = {}
+        self._worktree_setup_reasons.pop(wt, None)
+        if not (cmd or "").strip():
+            note = worktree.missing_js_dependencies(wt)
+            if note:
+                log.warning("[project_board] %s: %s", (feature or {}).get("id") or wt, note)
             return ""
         try:
             reason = await worktree.prepare_worktree(wt, cmd, env=self._child_env(), timeout=self.setup_timeout)
         except Exception as exc:  # noqa: BLE001 — a setup hiccup must never fail the build
             reason = f"setup_cmd could not run: {exc}"
+        self._worktree_setup_reasons[wt] = reason
         # #880: a setup_cmd may install the repo's hooks (husky) — put them behind the
         # tree's push guard so the coder's commits still run them.
         await worktree.sync_base_push_guard(wt)
@@ -5338,7 +5351,13 @@ class DriveMixin(HostDiskMixin):
         results = await asyncio.gather(
             *(
                 coder_seam.dispatch_coder_tapped(
-                    coder, wt, prompt, fid=fid, gen=i + 1, tier=tier, timeout=self._coder_timeout_for(feature)
+                    coder,
+                    wt,
+                    self._worktree_environment(wt, feature, prompt),
+                    fid=fid,
+                    gen=i + 1,
+                    tier=tier,
+                    timeout=self._coder_timeout_for(feature),
                 )
                 for i, (wt, _b) in enumerate(cands)
             ),

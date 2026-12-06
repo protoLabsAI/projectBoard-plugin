@@ -2474,6 +2474,7 @@ class _WorktreeSolveAdapter:
         # A candidate tree's own dependency install (the project's `setup_cmd`); empty =
         # borrow the checkout's, as `create_worktree` links them.
         self.setup_cmd = (setup_cmd or "").strip()
+        self._worktree_setup_reasons: dict[str, str] = {}
         self.setup_timeout = setup_timeout
         self.base = base
         self.root = root
@@ -2623,7 +2624,11 @@ class _WorktreeSolveAdapter:
         so the sanitized env, timeout and error handling stay identical for original AND
         recreated trees — a later change to any of them can't silently skip recreated candidates
         (round-1 review nit)."""
+        self._worktree_setup_reasons.pop(wt, None)
         if not self.setup_cmd:
+            note = worktree.missing_js_dependencies(wt)
+            if note:
+                log.warning("[project_board] %s: %s", cid, note)
             return
         try:
             reason = await worktree.prepare_worktree(
@@ -2634,6 +2639,7 @@ class _WorktreeSolveAdapter:
             )
         except Exception as exc:  # noqa: BLE001 — a setup hiccup must never sink the ladder
             reason = f"setup_cmd could not run: {exc}"
+        self._worktree_setup_reasons[wt] = reason
         if reason:
             log.warning("[project_board] %s: worktree setup failed, proceeding without it — %s", cid, reason)
 
@@ -2670,6 +2676,14 @@ class _WorktreeSolveAdapter:
         ``max_concurrent_sessions`` is set — worktree creation already happened and is
         unaffected (it serializes independently on ``_wt_lock``). Degrades to the untapped
         ``worktree.dispatch_coder`` only when the tap can't wire, exactly as before."""
+        prompt = worktree.append_worktree_environment(
+            prompt,
+            worktree.worktree_environment(
+                wt,
+                setup_cmd=self.setup_cmd,
+                reason=self._worktree_setup_reasons.get(wt, ""),
+            ),
+        )
         if self._session_sem is not None:
             async with self._session_sem:
                 return await dispatch_coder_tapped(

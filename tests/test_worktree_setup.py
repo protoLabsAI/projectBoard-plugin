@@ -132,3 +132,153 @@ async def test_successful_install_missing_environment_reports_output_and_can_ret
     assert marker.exists()
     await worktree.restore_worktree_environment(str(wt), "mkdir node_modules", env=_ENV, timeout=5)
     assert not marker.exists()
+
+
+def _python_tree(tmp_path, *, outside=False, src=True):
+    import shlex
+
+    wt = tmp_path / "wt"
+    package = wt / "src" / "sample_pkg" if src else wt / "sample_pkg"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("")
+    source = tmp_path / "outside" if outside else package.parent
+    if outside:
+        (source / "sample_pkg").mkdir(parents=True)
+        (source / "sample_pkg" / "__init__.py").write_text("")
+    interpreter = wt / ".venv/bin/python"
+    interpreter.parent.mkdir(parents=True)
+    interpreter.write_text(
+        f'#!/bin/sh\nPYTHONPATH={shlex.quote(str(source))} exec {shlex.quote(sys.executable)} "$@"\n'
+    )
+    interpreter.chmod(0o755)
+    return wt, source
+
+
+async def test_setup_detects_outside_import_and_still_proceeds(tmp_path, caplog):
+    from project_board.loop import BoardLoop
+
+    wt, source = _python_tree(tmp_path, outside=True)
+    loop = BoardLoop({"setup_cmd": "true", "local_gate_cmd": "targeted-tests"})
+    feature = {"id": "env-test", "title": "Environment"}
+    reason = await loop._prepare_tree(str(wt), feature)
+    assert "sample_pkg" in reason
+    assert str(source) in reason
+    assert str(wt) in reason
+    assert reason in caplog.text
+    prompt = loop._build_prompt(feature, worktree_path=str(wt))
+    assert reason in prompt
+    assert f"PYTHONPATH={wt}/src" in prompt
+    assert f"{wt}/.venv/bin/python" in prompt
+    assert "targeted-tests" in prompt
+    assert prompt.count("## Worktree environment") == 1
+    # A successful retry clears the previous setup diagnosis.
+    (wt / ".venv/bin/python").unlink()
+    assert await loop._prepare_tree(str(wt), feature) == ""
+    assert reason not in loop._build_prompt(feature, worktree_path=str(wt))
+
+
+@pytest.mark.parametrize("src", [True, False])
+async def test_import_inside_worktree_is_clean(tmp_path, src):
+    wt, _ = _python_tree(tmp_path, src=src)
+    assert await worktree.prepare_worktree(str(wt), "true", env=_ENV, timeout=5) == ""
+
+
+async def test_import_check_skips_no_package(tmp_path):
+    interpreter = tmp_path / ".venv/bin/python"
+    interpreter.parent.mkdir(parents=True)
+    interpreter.write_text("#!/bin/sh\nexit 99\n")
+    interpreter.chmod(0o755)
+    assert await worktree.prepare_worktree(str(tmp_path), "true", env=_ENV, timeout=5) == ""
+
+
+@pytest.mark.parametrize(
+    "lock, command",
+    [
+        ("pnpm-lock.yaml", "pnpm install --frozen-lockfile"),
+        ("package-lock.json", "npm ci --no-audit --no-fund --prefer-offline"),
+    ],
+)
+@pytest.mark.parametrize("modules", ["missing", "dir", "symlink"])
+async def test_no_setup_warns_without_installing(tmp_path, caplog, lock, command, modules):
+    from project_board.loop import BoardLoop
+
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    (wt / lock).write_text("")
+    if modules == "dir":
+        (wt / "node_modules").mkdir()
+    elif modules == "symlink":
+        (tmp_path / "shared").mkdir()
+        (wt / "node_modules").symlink_to(tmp_path / "shared", target_is_directory=True)
+    loop = BoardLoop({})
+    feature = {"id": "env-test", "title": "Environment"}
+    assert await loop._prepare_tree(str(wt), feature) == ""
+    prompt = loop._build_prompt(feature, worktree_path=str(wt))
+    assert (command in caplog.text) == (modules == "missing")
+    assert (command in prompt) == (modules == "missing")
+    assert ("## Worktree environment" in prompt) == (modules == "missing")
+    assert (wt / "node_modules").exists() == (modules != "missing")
+
+
+async def test_probe_failure_is_best_effort(tmp_path):
+    wt, _ = _python_tree(tmp_path)
+    (wt / ".venv/bin/python").write_text("#!/bin/sh\nexit 3\n")
+    assert "sample_pkg" in await worktree.prepare_worktree(str(wt), "true", env=_ENV, timeout=5)
+
+
+def test_gate_only_environment_block():
+    from project_board.loop import BoardLoop
+
+    prompt = BoardLoop({"local_gate_cmd": "targeted-tests"})._build_prompt({"id": "env-test", "title": "Environment"})
+    assert "## Worktree environment" in prompt
+    assert "targeted-tests" in prompt
+
+
+async def test_import_probe_timeout_returns_reason(tmp_path, monkeypatch):
+    wt, _ = _python_tree(tmp_path)
+    (wt / ".venv/bin/python").write_text("#!/bin/sh\nexec sleep 30\n")
+    communicate = worktree.communicate_or_kill
+
+    async def short_probe(proc, *, timeout):
+        return await communicate(proc, timeout=0.05)
+
+    monkeypatch.setattr(worktree, "communicate_or_kill", short_probe)
+    reason = await worktree.check_worktree_import(str(wt), env=_ENV)
+    assert "sample_pkg" in reason
+    assert "could not complete" in reason
+
+
+async def test_ladder_candidate_gets_its_own_environment(tmp_path, monkeypatch, caplog):
+    from project_board import coder_seam
+
+    wt, source = _python_tree(tmp_path, outside=True)
+    adapter = object.__new__(coder_seam._WorktreeSolveAdapter)
+    adapter.setup_cmd = "true"
+    adapter.setup_timeout = 5
+    adapter.env_passthrough = []
+    adapter._worktree_setup_reasons = {}
+    adapter._session_sem = None
+    adapter.coder = None
+    adapter.progress_fid = "env-test"
+    adapter.progress_tier = "standard"
+    adapter.dispatch_timeout = 5
+    captured = []
+
+    async def dispatch(coder, path, prompt, **kwargs):
+        captured.append((path, prompt))
+        return "done"
+
+    monkeypatch.setattr(coder_seam, "dispatch_coder_tapped", dispatch)
+    await adapter._run_setup(str(wt), "candidate")
+    assert await adapter._dispatch_once(str(wt), "Task", 1) == "done"
+    assert captured[0][0] == str(wt)
+    assert str(source) in captured[0][1]
+    assert f"{wt}/.venv/bin/python" in captured[0][1]
+    # Recreating the same path with no setup must discard its old diagnosis.
+    adapter.setup_cmd = ""
+    (wt / "pnpm-lock.yaml").write_text("")
+    await adapter._run_setup(str(wt), "candidate")
+    await adapter._dispatch_once(str(wt), "Task", 2)
+    assert str(source) not in captured[1][1]
+    assert "pnpm install --frozen-lockfile" in captured[1][1]
+    assert "pnpm install --frozen-lockfile" in caplog.text
