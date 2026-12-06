@@ -299,6 +299,75 @@ def test_a_done_row_may_explain_itself_after_a_full_stop():
     assert _parse_requirements_reply(hedged) == []
 
 
+@pytest.mark.parametrize(
+    "status",
+    [
+        "done (covered by test_x)",
+        "done(covered by test_x)",
+        "Done (  Notably, both consumers  )",
+        "done",
+        "done — note",
+        "done – note",
+        "done: note",
+        "done - note",
+        "done. note",
+        "done.",
+    ],
+)
+def test_done_note_separators_are_dispositions(status):
+    text = f"## Requirements\n- r1: {status}"
+    assert store_mod.parse_requirement_dispositions(text) == [{"id": "r1", "status": "done"}]
+    assert unparsed_requirement_lines(text) == []
+
+
+@pytest.mark.parametrize("gap", ["", " "])
+@pytest.mark.parametrize(
+    "note",
+    [
+        "partially",
+        "but not the e2e",
+        "pending",
+        "pending review",
+        "not yet",
+        "except the e2e",
+        "partial",
+        "mostly",
+        "almost",
+        "blocked",
+        "todo",
+        "wip",
+        "tbd",
+        "in progress",
+        "  PARTIALLY  ",
+        "",
+        "   ",
+    ],
+)
+def test_parenthetical_hedges_and_empty_notes_stay_unparsed(gap, note):
+    line = f"- r1: done{gap}({note})"
+    text = f"## Requirements\n{line}"
+    assert store_mod.parse_requirement_dispositions(text) == []
+    assert unparsed_requirement_lines(text) == [line]
+
+
+@pytest.mark.parametrize("status", ["done — partially", "done.but x", "declined (reason)", "done (note"])
+def test_malformed_dispositions_stay_unparsed(status):
+    line = f"- r1: {status}"
+    text = f"## Requirements\n{line}"
+    assert store_mod.parse_requirement_dispositions(text) == []
+    assert unparsed_requirement_lines(text) == [line]
+
+
+def test_unparsed_row_guidance_lists_parenthetical_notes():
+    from project_board.loop.drive import _unparsed_requirement_rows_note
+
+    note = _unparsed_requirement_rows_note(
+        {"has_requirements_heading": True, "unparsed_lines": ["- r1: done (partially)"]}
+    )
+    assert "`- r1: done (note)`" in note
+    assert "- r1: done (partially)" in note
+
+
 def test_unparsed_requirement_lines_lists_the_rows_the_parser_skipped():
     """The rows of the last `## Requirements` section that are not a disposition, by the
     parser's own rules (#861) — so a re-dispatch can name the lines it did not understand."""
