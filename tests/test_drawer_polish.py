@@ -210,6 +210,18 @@ def test_the_coder_prompt_asks_for_a_task_list_checklist():
     assert "TaskCreate/TaskUpdate" in src and "TodoWrite" in src
 
 
+def test_the_coder_prompt_says_a_missing_task_list_tool_is_not_friction():
+    from project_board.loop import prompt as prompt_mod
+
+    src = open(prompt_mod.__file__, encoding="utf-8").read()
+    # Joined f-string fragments: collapse the source line breaks between them.
+    flat = " ".join(src.replace('"\n            f"', "").split())
+    assert "Some coder environments have no task-list tool; that is expected" in flat
+    assert "do NOT mention the missing tool as friction or as a problem in your reply" in flat
+    # Coders with the tool still must not swap the checklist for prose.
+    assert "If you have the tool, never write the plan out as prose instead" in flat
+
+
 # ── the view ───────────────────────────────────────────────────────────────────────
 
 

@@ -1,0 +1,1 @@
+The coder prompt now says that some coder environments have no task-list tool, that this is expected, and that such coders skip the live checklist without reporting it as friction. Coders that do have TaskCreate/TaskUpdate or TodoWrite are still asked to keep the checklist.
