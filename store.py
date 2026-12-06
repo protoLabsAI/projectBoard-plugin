@@ -1289,14 +1289,17 @@ _REQ_HEADING_RE = re.compile(r"^##\s*Requirements\b", re.MULTILINE)
 # is a separator too (`- r1: done. <explanation>`): on bd-xhirv every row took that form,
 # each read as malformed, and the gate blocked a finished card after two fix rounds (#861).
 # The hedge guard reads the text after the full stop the same way (`done. but not the e2e`
-# stays open), and `done.but…` with no space is still malformed. `declined` needs a real separator
+# stays open), and `done.but…` with no space is still malformed. Parenthetical notes
+# (`done (note)` or `done(note)`) also count, with the same hedge guard inside the
+# parentheses and non-blank note text required. `declined` needs a real separator
 # and a non-empty reason: a decline is the "won't do, and here is why" record, and a bare
 # one says nothing. An explicit `open` is well-formed but is not a disposition, so it, like
 # any other status, leaves the item as it was.
 _REQ_HEDGE = r"(?:but|except|partial(?:ly)?|not|mostly|almost|pending|blocked|todo|wip|tbd|in\s+progress)\b"
 _REQ_LINE_RE = re.compile(
     r"^\s*(?:[-*+]\s+)?`?(?P<id>[A-Za-z0-9][\w.-]*)`?\s*[:\-—–]\s*"
-    r"(?:(?P<done>done)(?:(?:\s*[:—–]|\s+-|\.)\s+(?!" + _REQ_HEDGE + r")\S.*?|\.)?"
+    r"(?:(?P<done>done)(?:(?:\s*[:—–]|\s+-|\.)\s+(?!" + _REQ_HEDGE + r")\S.*?"
+    r"|\s*\(\s*(?!" + _REQ_HEDGE + r")[^\s)].*?\)|\.)?"
     r"|(?P<declined>declined)(?:\s*[:—–]|\s+-)\s*(?P<reason>\S.*?))\s*$",
     re.IGNORECASE,
 )

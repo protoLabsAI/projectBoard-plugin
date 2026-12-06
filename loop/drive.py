@@ -315,7 +315,7 @@ def _unparsed_requirement_rows_note(diag: dict) -> str:
     return (
         "\n\nThese lines in your `## Requirements` section were not understood:\n\n"
         + quoted
-        + "\n\nAccepted forms: `- r1: done`, `- r1: done — <note>`, `- r1: declined — <reason>`."
+        + "\n\nAccepted forms: `- r1: done`, `- r1: done — <note>`, `- r1: done (note)`, `- r1: declined — <reason>`."
     )
 
 
