@@ -1855,6 +1855,96 @@ async def restore_worktree_environment(wt: str, cmd: str, *, env: dict | None, t
     os.unlink(marker)
 
 
+def missing_js_dependencies(worktree: str, cmd: str = "") -> str:
+    """Diagnose only; fresh-tree installs remain opt-in. No tree (``None``/``""``) → ``""``."""
+    if not worktree:
+        return ""
+    try:
+        if (cmd or "").strip() or os.path.isdir(os.path.join(worktree, "node_modules")):
+            return ""
+        for lock, install in (
+            ("pnpm-lock.yaml", "pnpm install --frozen-lockfile"),
+            ("package-lock.json", "npm ci --no-audit --no-fund --prefer-offline"),
+        ):
+            if os.path.isfile(os.path.join(worktree, lock)):
+                return f"{lock} exists but node_modules is missing; run `{install}` in {worktree}."
+    except (OSError, TypeError, ValueError):  # a diagnostic must never raise into the build
+        pass
+    return ""
+
+
+async def check_worktree_import(worktree: str, *, env: dict | None) -> str:
+    """Probe one detected package with the tree's interpreter, bounded and best-effort."""
+    package = ""
+    try:
+        root = os.path.realpath(worktree)
+        interpreter = os.path.join(root, ".venv", "bin", "python")
+        if not os.path.isfile(interpreter):
+            return ""
+        for base in (os.path.join(root, "src"), root):
+            if not os.path.isdir(base):
+                continue
+            packages = sorted(
+                name
+                for name in os.listdir(base)
+                if name.isidentifier()
+                and name not in {"tests", "test", "docs"}
+                and os.path.isfile(os.path.join(base, name, "__init__.py"))
+            )
+            if packages:
+                package = packages[0]
+                break
+        if not package:
+            return ""
+        code = f"import importlib, json; print(json.dumps(importlib.import_module({package!r}).__file__))"
+        proc = await spawn_shell(
+            f"{shlex.quote(interpreter)} -c {shlex.quote(code)}",
+            cwd=root,
+            env=env,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        out, err = await communicate_or_kill(proc, timeout=5)
+        if proc.returncode:
+            return f"Import check for `{package}` in {root} failed: {(err or b'').decode(errors='replace')[-600:]}"
+        resolved = json.loads(out.decode().strip().splitlines()[-1])
+        if not resolved or os.path.commonpath([root, os.path.realpath(resolved)]) != root:
+            reason = f"`{package}` imports from {resolved}, not the worktree {root}"
+            if base == os.path.join(root, "src"):
+                reason += f"; run tests with `PYTHONPATH={shlex.quote(base)}`."
+            return reason
+    except Exception as exc:  # noqa: BLE001 — diagnostics must not stop a build
+        return f"Import check for `{package}` in {worktree} could not complete: {exc}"
+    return ""
+
+
+def append_worktree_environment(prompt: str, block: str) -> str:
+    """Enrich an early gate-only block once the dispatch tree is known."""
+    heading = "\n## Worktree environment\n"
+    if block and heading in prompt:
+        return prompt.replace(heading, block, 1)
+    return prompt + block
+
+
+def worktree_environment(worktree: str = "", *, setup_cmd: str = "", gate_cmd: str = "", reason: str = "") -> str:
+    """Fresh filesystem facts plus the most recent setup result; no subprocesses."""
+    notes = []
+    if worktree:
+        interpreter = os.path.join(os.path.abspath(worktree), ".venv", "bin", "python")
+        if os.path.isfile(interpreter):
+            notes.append(
+                f"Interpreter: `{interpreter}`; run tests as `.venv/bin/python -m pytest …`, not bare `python`/`pytest`."
+            )
+        missing = missing_js_dependencies(worktree, setup_cmd)
+        if missing:
+            notes.append(missing)
+    if gate_cmd:
+        notes.append(f"Project test command (local_gate_cmd): `{gate_cmd}`.")
+    if reason:
+        notes.append(reason)
+    return "\n## Worktree environment\n" + "\n".join(notes) + "\n" if notes else ""
+
+
 async def prepare_worktree(worktree: str, cmd: str, *, env: dict | None, timeout: float) -> str:
     """Install a fresh or relocated worktree's dependencies with the project's ``setup_cmd``.
 
@@ -1864,6 +1954,8 @@ async def prepare_worktree(worktree: str, cmd: str, *, env: dict | None, timeout
     contract is the gate's (#423): its own process group, no stdin, and the WHOLE tree
     killed and reaped on a timeout — the hung-install pile-up (#424) cannot recur here."""
     reason, _output_tail = await _prepare_worktree(worktree, cmd, env=env, timeout=timeout)
+    if not reason and (cmd or "").strip():
+        reason = await check_worktree_import(worktree, env=env)
     return reason
 
 
