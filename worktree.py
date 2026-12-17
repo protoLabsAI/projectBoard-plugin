@@ -1926,14 +1926,51 @@ def append_worktree_environment(prompt: str, block: str) -> str:
     return prompt + block
 
 
+def coder_python_env(worktree: str, env: dict) -> dict:
+    """Prefer project Python and this tree's sources; discovery is best-effort."""
+    original = dict(env)
+    try:
+        root = os.path.abspath(worktree)
+        venv = os.path.join(root, ".venv")
+        if not os.path.isfile(os.path.join(venv, "bin", "python")):
+            common = subprocess.run(
+                ["git", "rev-parse", "--git-common-dir"],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=5,
+            ).stdout.strip()
+            if not common:
+                return original
+            common = os.path.abspath(os.path.join(root, common))
+            venv = os.path.join(os.path.dirname(common), ".venv")
+            if not os.path.isfile(os.path.join(venv, "bin", "python")):
+                return original
+        source = root
+        src = os.path.join(root, "src")
+        if os.path.isdir(src):
+            with os.scandir(src) as entries:
+                if any(os.path.isfile(os.path.join(entry.path, "__init__.py")) for entry in entries):
+                    source = src
+        result = dict(original)
+        result["VIRTUAL_ENV"] = venv
+        for key, prefix in (("PATH", os.path.join(venv, "bin")), ("PYTHONPATH", source)):
+            result[key] = prefix + (os.pathsep + original[key] if original.get(key) else "")
+        return result
+    except Exception:  # noqa: BLE001 — environment discovery must never block dispatch
+        return original
+
+
 def worktree_environment(worktree: str = "", *, setup_cmd: str = "", gate_cmd: str = "", reason: str = "") -> str:
-    """Fresh filesystem facts plus the most recent setup result; no subprocesses."""
+    """Fresh environment facts plus the most recent setup result."""
     notes = []
     if worktree:
-        interpreter = os.path.join(os.path.abspath(worktree), ".venv", "bin", "python")
-        if os.path.isfile(interpreter):
+        python_env = coder_python_env(worktree, {})
+        if python_env.get("VIRTUAL_ENV"):
+            interpreter = os.path.join(python_env["VIRTUAL_ENV"], "bin", "python")
             notes.append(
-                f"Interpreter: `{interpreter}`; run tests as `.venv/bin/python -m pytest …`, not bare `python`/`pytest`."
+                f"Interpreter: `{interpreter}`; `python`/`pytest` on PATH now use this project environment; run tests with `python -m pytest …`."
             )
         missing = missing_js_dependencies(worktree, setup_cmd)
         if missing:
@@ -2972,7 +3009,7 @@ async def dispatch_coder(
     if any(f.name == "manage_git" for f in dataclasses.fields(coder)):
         overrides["manage_git"] = False
     if any(f.name == "env" for f in dataclasses.fields(coder)):
-        overrides["env"] = config.sanitized_env(env_passthrough)
+        overrides["env"] = coder_python_env(worktree, config.sanitized_env(env_passthrough))
     scoped = dataclasses.replace(coder, **overrides)
     try:
         await adapter.forget_session(scoped)

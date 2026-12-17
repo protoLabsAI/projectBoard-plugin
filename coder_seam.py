@@ -1274,7 +1274,7 @@ async def _dispatch_coder_tapped(
     if any(f.name == "manage_git" for f in _dc.fields(coder)):
         overrides["manage_git"] = False
     if any(f.name == "env" for f in _dc.fields(coder)):
-        overrides["env"] = config.sanitized_env(env_passthrough)
+        overrides["env"] = worktree.coder_python_env(worktree_path, config.sanitized_env(env_passthrough))
     scoped = _dc.replace(coder, **overrides)
 
     async def _thought_cb(delta):
@@ -1407,7 +1407,7 @@ async def _dispatch_coder_tapped_legacy(
         if any(f.name == "manage_git" for f in _dc.fields(coder)):
             overrides["manage_git"] = False  # the BOARD owns git for scoped dispatches
         if any(f.name == "env" for f in _dc.fields(coder)):
-            overrides["env"] = config.sanitized_env(env_passthrough)
+            overrides["env"] = worktree.coder_python_env(worktree_path, config.sanitized_env(env_passthrough))
         scoped = _dc.replace(coder, **overrides)
         spec = adapter._spec(scoped)
     except Exception:  # noqa: BLE001 — host internals absent/changed → untapped fallback
@@ -1563,7 +1563,7 @@ async def dispatch_task(
         if any(f.name == "manage_git" for f in _dc.fields(delegate)):
             overrides["manage_git"] = False
         if any(f.name == "env" for f in _dc.fields(delegate)):
-            overrides["env"] = config.sanitized_env(env_passthrough)
+            overrides["env"] = worktree.coder_python_env(cwd, config.sanitized_env(env_passthrough))
         target = _dc.replace(delegate, **overrides)
         # Fresh-both like dispatch_coder: the scratch tree is cut fresh per dispatch, so a
         # stale resumed session must not answer against a tree that no longer holds its
