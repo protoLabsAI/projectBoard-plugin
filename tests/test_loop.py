@@ -5408,6 +5408,55 @@ async def test_maybe_rebase_infra_error_is_noop(monkeypatch):
     assert store.requeued == [] and store.blocked == []
 
 
+async def test_maybe_rebase_content_refusal_once_per_head(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(worktree, "pr_merge_state", _aret("DIRTY"))
+    head = AsyncMock(return_value="a" * 40)
+    monkeypatch.setattr(worktree, "pr_head_sha", head)
+    detail = "refresh would change the PR's content: fix.py\ntests/test_fix.py"
+    refresh = AsyncMock(return_value=("error", detail))
+    monkeypatch.setattr(worktree, "rebase_onto_base", refresh)
+    store = _TaskStore([FEATURE])
+    loop = BoardLoop({"coder": "proto"})
+    for _ in range(2):
+        assert await loop._maybe_rebase(store, FEATURE, "pr", "/repo") is False
+    head.return_value = ""  # an unreadable head is no evidence that the refusal is stale
+    assert await loop._maybe_rebase(store, FEATURE, "pr", "/repo") is False
+    head.return_value = "a" * 40
+    restarted = BoardLoop({"coder": "proto"})
+    assert await restarted._maybe_rebase(store, FEATURE, "pr", "/repo") is False
+    assert refresh.await_count == 1
+    assert len(store.comments) == 1
+    assert detail in store.comments[0][1]
+    assert not store.calls and not loop._rebase_attempts and not restarted._rebase_attempts
+
+    head.return_value = "b" * 40
+    refresh.return_value = ("clean", "")
+    assert await restarted._maybe_rebase(store, FEATURE, "pr", "/repo") is True
+    assert refresh.await_count == 2 and len(store.comments) == 1
+
+
+async def test_maybe_rebase_retries_missing_refusal_comment_without_refresh(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(worktree, "pr_merge_state", _aret("BEHIND"))
+    refresh = AsyncMock(return_value=("error", "refresh would change the PR's content: f"))
+    monkeypatch.setattr(worktree, "rebase_onto_base", refresh)
+    store = _TaskStore([FEATURE])
+    loop = BoardLoop({"coder": "proto"})
+    view = {"headRefOid": "c" * 40}
+    with monkeypatch.context() as patch:
+        # Best-effort board comments can fail without raising.
+        patch.setattr(store, "comment", lambda fid, text: None)
+        assert await loop._maybe_rebase(store, FEATURE, "pr", "/repo", view) is False
+    for _ in range(2):
+        assert await loop._maybe_rebase(store, FEATURE, "pr", "/repo", view) is False
+    assert refresh.await_count == 1
+    assert refresh.await_args.kwargs["expected_head"] == view["headRefOid"]
+    assert len(store.comments) == 1
+
+
 async def test_reconcile_prs_rebase_acts_skips_ci(monkeypatch):
     """An OPEN PR the rebase handled skips the CI reconcile this pass (a rebase
     force-pushes + re-runs CI, so the stale head's CI would be thrown away)."""

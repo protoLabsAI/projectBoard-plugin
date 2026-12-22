@@ -4217,38 +4217,76 @@ async def delete_remote_branch(repo: str, branch: str) -> bool:
     return rc == 0
 
 
-async def rebase_onto_base(repo: str, branch: str, base: str, *, root: str = ".worktrees") -> tuple[str, str]:
-    """Rebase ``origin/<branch>`` onto ``origin/<base>`` in a throwaway DETACHED
-    worktree, then force-push the result. Returns:
+REFRESH_CONTENT_ERROR = "refresh would change the PR's content: "
 
-    - ``("clean", "")``       — rebased + pushed; the PR is fresh against base again
-    - ``("conflict", files)`` — the rebase hit conflicts (aborted; remote untouched)
-    - ``("error", msg)``      — an infra failure (fetch / worktree / push)
+
+async def rebase_onto_base(
+    repo: str, branch: str, base: str, *, root: str = ".worktrees", expected_head: str = ""
+) -> tuple[str, str]:
+    """Refresh the PR in a throwaway DETACHED worktree. Merge base into any
+    branch with its own merges: a plain rebase drops fixes made in those commits.
+    Only linear branches are rebased and force-pushed with a lease. Returns:
+
+    - ``("clean", "")``       — refreshed + pushed; the PR is fresh against base again
+    - ``("conflict", files)`` — the refresh hit conflicts (aborted; remote untouched)
+    - ``("error", msg)``      — content mismatch or infra failure (fetch / worktree / push)
 
     DETACHED (``origin/<branch>`` at a detached HEAD) so it never collides with the
     feature's own checked-out ``feat-<id>`` worktree — a branch can't be checked out
-    twice. The force-push is lease-guarded and the branch is the loop's throwaway."""
+    twice."""
     rel = os.path.join(root, f".rebase-{branch.replace('/', '-')}")
     path = os.path.join(repo, rel)
     await _git(repo, "worktree", "remove", "--force", rel)  # clear a stale leftover
     rc, _o, err = await _git(repo, "fetch", "origin", base, branch, timeout=120)
     if rc != 0:
         return ("error", f"fetch failed: {err.strip()[:200]}")
-    rc, _o, err = await _git(repo, "worktree", "add", "--detach", "--force", rel, f"origin/{branch}", timeout=60)
+    # Another fetch can move the shared tracking refs. Use the same two commits
+    # for the history check, the refresh and the explicit lease.
+    try:
+        head = await _git_required(repo, "rev-parse", "--verify", f"origin/{branch}")
+        if expected_head and head != expected_head:
+            return ("error", "PR head moved before refresh")
+        base_sha = await _git_required(repo, "rev-parse", "--verify", f"origin/{base}")
+        merges = await _git_required(repo, "rev-list", "--merges", "-1", f"{base_sha}..{head}")
+    except WorktreeError as exc:
+        return ("error", str(exc))
+    rc, _o, err = await _git(repo, "worktree", "add", "--detach", "--force", rel, head, timeout=60)
     if rc != 0:
         return ("error", f"worktree add failed: {err.strip()[:200]}")
     try:
-        rc, out, err = await _git(path, "-c", "rebase.autoStash=false", "rebase", f"origin/{base}", timeout=180)
+        if merges:
+            rc, out, err = await _git(path, "merge", "--no-edit", "--no-ff", base_sha, timeout=180)
+        else:
+            rc, out, err = await _git(path, "-c", "rebase.autoStash=false", "rebase", base_sha, timeout=180)
         if rc != 0:
             _rc, files, _e = await _git(path, "diff", "--name-only", "--diff-filter=U")
-            await _git(path, "rebase", "--abort")
+            await _git(path, "merge" if merges else "rebase", "--abort")
+            if merges and not files:
+                return ("error", f"merge failed: {(err or out).strip()[:200]}")
             try:
                 context = await prepare_integration(path, branch, base)
             except WorktreeError as exc:
                 return ("error", str(exc))
             files = "\n".join(context["conflict_paths"]) or files
             return ("conflict", files.strip() or (out or err).strip()[:300])
-        rc, _o, err = await _git(path, "push", "--force-with-lease", "origin", f"HEAD:{branch}", timeout=180)
+        # A successful refresh can still drop edits. Only a conflicted merge
+        # (exit 1) has no clean reference tree. Fail closed on tooling errors.
+        rc, expected, err = await _git(path, "merge-tree", "--write-tree", head, base_sha, timeout=180)
+        if rc == 0:
+            expected = expected.strip()
+            try:
+                actual = await _git_required(path, "rev-parse", "--verify", "HEAD^{tree}")
+                if actual != expected:
+                    files = await _git_required(
+                        path, "diff", "--name-only", "--ignore-submodules=none", expected, actual
+                    )
+                    return ("error", REFRESH_CONTENT_ERROR + files)
+            except WorktreeError as exc:
+                return ("error", str(exc))
+        elif rc != 1:
+            return ("error", f"merge-tree failed: {err.strip()[:200]}")
+        lease = [] if merges else [f"--force-with-lease=refs/heads/{branch}:{head}"]
+        rc, _o, err = await _git(path, "push", *lease, "origin", f"HEAD:{branch}", timeout=180)
         if rc != 0:
             return ("error", f"push failed: {err.strip()[:200]}")
         return ("clean", "")
@@ -4273,7 +4311,7 @@ async def merged_state_worktree(repo: str, branch: str, base_sha: str, *, root: 
     commit the verdict will be stamped against, which the caller just fetched via
     ``origin_head_sha`` so it is locally reachable) — in a throwaway DETACHED
     worktree, with NO push: the branch, the PR, and its CI stay untouched (vs
-    ``rebase_onto_base``, which force-pushes). Returns:
+    ``rebase_onto_base``, which pushes). Returns:
 
     - ``("merged", path)``    — the worktree holds the merged tree; the CALLER runs
       the gate there and must ``remove_worktree(repo, path)`` when done

@@ -2093,10 +2093,10 @@ class ReconcileMixin(WorktreeCleanup):
                         if await self._reconcile_external_review(store, f, pr_url, repo, view=view):
                             continue
                         # Keep a stale/conflicting PR mergeable BEFORE the CI reconcile: a
-                        # sibling merge re-stales the others off the shared base, and a rebase
-                        # force-pushes + re-runs CI — so checking CI on the stale head first
+                        # sibling merge re-stales the others off the shared base, and a refresh
+                        # pushes + re-runs CI — so checking CI on the stale head first
                         # would just be thrown away.
-                        if self.auto_rebase and await self._maybe_rebase(store, f, pr_url, repo):
+                        if self.auto_rebase and await self._maybe_rebase(store, f, pr_url, repo, view):
                             continue
                         # The VERDICT half of the rebase edge (#131): a sibling merge
                         # moved base under this still-CLEAN PR (no conflict, so the
@@ -2710,14 +2710,27 @@ class ReconcileMixin(WorktreeCleanup):
             log.warning("[project_board] %s draft-hold comment failed", fid, exc_info=True)
         log.info("[project_board] %s auto-merge holding on a draft PR: %s", fid, pr_url)
 
-    async def _maybe_rebase(self, store, feature: dict, pr_url: str, repo: str) -> bool:
+    async def _note_refresh_refusal(self, store, fid: str, pr_url: str, head: str, note: str) -> None:
+        self._refresh_refusals[fid, pr_url] = (head, note)
+        try:
+            await asyncio.to_thread(store.comment, fid, note)
+        except Exception:  # noqa: BLE001 — retry the note, never the refused refresh
+            log.warning("[project_board] %s refresh refusal comment failed", fid, exc_info=True)
+        else:
+            # BeadsBoard.comment is best-effort. Verify delivery from the thread
+            # on the next poll when the store supports it.
+            if not hasattr(store, "feature_comments"):
+                self._refresh_refusals[fid, pr_url] = (head, "")
+
+    async def _maybe_rebase(self, store, feature: dict, pr_url: str, repo: str, view: dict | None = None) -> bool:
         """If a sibling merge left this in_review PR BEHIND/DIRTY vs base, refresh it.
 
         Returns True if it acted (rebased / re-dispatched / blocked) so the caller skips
         the CI reconcile this pass; False when there's nothing to do (CLEAN, a checks-only
         BLOCKED, an UNKNOWN still computing, or a transient gh/infra hiccup → next poll
-        retries). BEHIND (stale, no conflict) → a clean rebase + force-push, NO coder.
-        DIRTY (a real conflict) → the rebase aborts, so re-dispatch the coder to re-resolve
+        retries). A tree mismatch holds the refresh for this head without spending
+        a coder attempt. BEHIND → merge or rebase and push, NO coder.
+        DIRTY (a real conflict) → the refresh aborts, so re-dispatch the coder to re-resolve
         off the fresh base, bounded by rebase_fix_max, then Blocked for a manual rebase."""
         if await self._worktree_hold_current(store, feature):
             return False
@@ -2727,13 +2740,47 @@ class ReconcileMixin(WorktreeCleanup):
             return False  # CLEAN / BLOCKED(checks) / UNKNOWN(computing) / DRAFT → not ours
         base = self._base_branch_for(feature)
         branch = worktree.branch_name(fid, worktree.branch_title_for(feature))
+        head = str((view or {}).get("headRefOid") or "").strip()
+        if not head:
+            try:
+                head = await worktree.pr_head_sha(pr_url, cwd=repo)
+            except (OSError, worktree.WorktreeError):
+                head = ""
+        key = (fid, pr_url)
+        refused, pending = self._refresh_refusals.get(key, (None, ""))
+        if not head and refused is not None:
+            head = refused  # no evidence the refused head moved
+        if head == refused and not pending:
+            return False
+        # The card comment doubles as the receipt across loop restarts.
+        marker = f"Auto-refresh refused for {pr_url} at {head or 'unknown head'} — "
+        if (head or pending) and hasattr(store, "feature_comments"):
+            try:
+                comments = await asyncio.to_thread(store.feature_comments, fid)
+            except store_mod.BoardTimeout:
+                raise
+            except store_mod.BoardError:
+                log.warning("[project_board] %s refresh refusal history unreadable", fid, exc_info=True)
+                return False
+            if any(text.startswith(marker) for text in comments):
+                self._refresh_refusals[key] = (head, "")
+                return False
+        if head == refused:
+            await self._note_refresh_refusal(store, fid, pr_url, head, pending)
+            return False
         if await self._worktree_hold_current(store, feature):
             return True
-        outcome, detail = await worktree.rebase_onto_base(repo, branch, base, root=self.root)
+        # Don't attribute a refusal to the wrong commit if a push raced the PR read.
+        pin = {"expected_head": head} if head else {}
+        outcome, detail = await worktree.rebase_onto_base(repo, branch, base, root=self.root, **pin)
         if outcome == "clean":
-            log.info("[project_board] %s auto-rebased onto %s (was %s) — force-pushed", fid, base, mss)
+            log.info("[project_board] %s refreshed against %s (was %s) — pushed", fid, base, mss)
             return True
         if outcome == "error":
+            if detail.startswith(worktree.REFRESH_CONTENT_ERROR):
+                log.warning("[project_board] %s %s%s", fid, marker, detail)
+                await self._note_refresh_refusal(store, fid, pr_url, head, marker + detail)
+                return False
             log.warning(
                 "[project_board] %s auto-rebase hit infra trouble (%s) — next poll retries: %s", fid, mss, detail
             )
