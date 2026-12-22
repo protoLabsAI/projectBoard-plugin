@@ -293,6 +293,77 @@ async def test_delete_remote_branch_returns_false_for_a_missing_branch(origin):
 # ── rebase_onto_base ─────────────────────────────────────────────────────────────────
 
 
+def _push_merge_fix(origin, branch):
+    origin.push_feature(branch, "f", "orig\n")
+    origin.advance_base()
+    _git_run("-C", origin.seed, "checkout", branch)
+    _git_run("-C", origin.seed, "merge", "--no-commit", "--no-ff", origin.base)
+    Path(origin.seed, "f").write_text("FIXED\n")
+    _git_run("-C", origin.seed, "commit", "-am", "Integrate current base and resolve conflicts")
+    _git_run("-C", origin.seed, "push", "origin", branch)
+    _git_run("-C", origin.seed, "checkout", origin.base)
+    return _git_run("-C", origin.origin, "rev-parse", branch)
+
+
+async def test_rebase_onto_base_preserves_fix_only_in_merge(origin):
+    branch = "feat/merge-fix"
+    old_head = _push_merge_fix(origin, branch)
+    new_base = origin.advance_base("next.txt")
+    assert await worktree.rebase_onto_base(origin.clone, branch, origin.base) == ("clean", "")
+    assert _git_run("-C", origin.origin, "show", f"{branch}:f") == "FIXED"
+    assert _git_run("-C", origin.origin, "show", "-s", "--format=%P", branch) == f"{old_head} {new_base}"
+
+
+async def test_rebase_onto_base_merge_conflict_preserves_remote(origin):
+    branch = "feat/merge-conflict"
+    old_head = _push_merge_fix(origin, branch)
+    origin.advance_base("f", "base version\n")
+    assert await worktree.rebase_onto_base(origin.clone, branch, origin.base) == ("conflict", "f")
+    assert _git_run("-C", origin.origin, "rev-parse", branch) == old_head
+
+
+async def test_rebase_onto_base_linear_tree_matches_merge(origin):
+    branch = "feat/linear"
+    old_head = origin.push_feature(branch)
+    new_base = origin.advance_base()
+    expected = _git_run("-C", origin.seed, "merge-tree", "--write-tree", old_head, new_base)
+    assert await worktree.rebase_onto_base(origin.clone, branch, origin.base) == ("clean", "")
+    assert _git_run("-C", origin.origin, "rev-parse", f"{branch}^{{tree}}") == expected
+    assert _git_run("-C", origin.origin, "show", "-s", "--format=%P", branch) == new_base
+
+
+async def test_rebase_onto_base_retries_if_pr_moved_since_poll(origin):
+    branch = "feat/moved"
+    polled = origin.base_sha()
+    head = origin.push_feature(branch)
+    origin.advance_base()
+    result = await worktree.rebase_onto_base(origin.clone, branch, origin.base, expected_head=polled)
+    assert result == ("error", "PR head moved before refresh")
+    assert _git_run("-C", origin.origin, "rev-parse", branch) == head
+
+
+@pytest.mark.parametrize("hook", ["post-rewrite", "post-merge"])
+async def test_rebase_onto_base_refuses_lost_content(origin, hook):
+    branch = "feat/lost-content"
+    if hook == "post-merge":
+        old_head = _push_merge_fix(origin, branch)
+    else:
+        old_head = origin.push_feature(branch, "f")
+    origin.advance_base("next.txt")
+    # Simulate a successful refresh that silently lost a file, using real Git
+    # hooks in the disposable clone so both the comparison and push run unmocked.
+    hooks = Path(origin.clone, ".git", "hooks")
+    hooks.mkdir(exist_ok=True)
+    _git_run("-C", origin.clone, "config", "core.hooksPath", str(hooks))
+    script = hooks / hook
+    script.write_text("#!/bin/sh\ngit rm f && git commit -m 'drop f'\n")
+    script.chmod(0o755)
+
+    result = await worktree.rebase_onto_base(origin.clone, branch, origin.base)
+    assert result == ("error", "refresh would change the PR's content: f")
+    assert _git_run("-C", origin.origin, "rev-parse", branch) == old_head
+
+
 async def test_rebase_onto_base_replays_cleanly(origin):
     branch = worktree.branch_name("bd-rebase", "")
     origin.push_feature(branch)

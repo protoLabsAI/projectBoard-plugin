@@ -610,6 +610,8 @@ class BoardLoop(DriveMixin, ReconcileMixin, PreflightMixin, PromptMixin):
         # Rebase-conflict re-dispatches so far (fid → count) when a sibling merge
         # leaves a PR with a real (non-clean) conflict against base.
         self._rebase_attempts: dict[str, int] = {}
+        # (card, PR) → (refused head, note awaiting confirmation on the card).
+        self._refresh_refusals: dict[tuple[str, str], tuple[str, str]] = {}
         # Merged-state verifications run so far (fid → count, #131) — the verdict
         # half of the rebase edge, bounded by the same rebase_fix_max budget so a
         # base that moves repeatedly doesn't burn a gate run every poll forever.
