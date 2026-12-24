@@ -5,7 +5,8 @@ Get the plugin running. For the config keys see [annotated-config.md](annotated-
 ## Requirements
 
 
-- **protoAgent ≥ 0.185.0**: tabbed plugin Configure dialogs and sandboxed custom
+- **protoAgent ≥ 0.244.1** (older hosts refuse to load the plugin): it binds each card to the
+  chat it came from (ADR 0131). It also uses tabbed plugin Configure dialogs and sandboxed custom
   Configure views (protoAgent #3179/#3180, 0.153.2), and the callable
   `HOST.apply_settings` that runs a read-modify-write inside the host's config write lock
   (#2743, 0.164.0). Registering a board project merges the host's `projects:` list, and

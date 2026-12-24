@@ -5,7 +5,7 @@
 <p align="center">
   <a href="https://github.com/protoLabsAI/projectBoard-plugin/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/protoLabsAI/projectBoard-plugin/ci.yml?branch=main&label=CI"></a>
   <a href="https://github.com/protoLabsAI/projectBoard-plugin/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/protoLabsAI/projectBoard-plugin?label=release"></a>
-  <a href="https://github.com/protoLabsAI/protoAgent"><img alt="protoAgent 0.185+" src="https://img.shields.io/badge/protoAgent-%E2%89%A5%200.185-7c5cff"></a>
+  <a href="https://github.com/protoLabsAI/protoAgent"><img alt="protoAgent 0.244.1+" src="https://img.shields.io/badge/protoAgent-%E2%89%A5%200.244.1-7c5cff"></a>
   <img alt="Python 3.11+" src="https://img.shields.io/badge/python-3.11%2B-3776ab">
   <a href="https://github.com/Dicklesworthstone/beads_rust"><img alt="beads-rust" src="https://img.shields.io/badge/store-beads--rust-22d3ee"></a>
 </p>
@@ -30,6 +30,10 @@ backlog → ready → in_progress → in_review → done
 - **Gates at each edge.** A Ready gate on the way in, a fast local gate before the PR, then CI, a review gate and (opt-in) auto-merge.
 - **Self-healing.** Transient failures retry, capability failures can climb to a stronger model, and a restart recovers cards stranded mid-build.
 - **Planning built in.** Skills turn an idea into epics and cards, onboard a new repo, and learn from past failures.
+
+> **A worktree is not a sandbox.** The coding agent and the gate command run on your machine as
+> the server's user. They can reach your files, your network and your credentials. Use the board
+> only with repos, specs and agents you trust.
 
 ## Quick start
 
