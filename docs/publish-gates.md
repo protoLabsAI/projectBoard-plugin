@@ -138,7 +138,7 @@ beads caps labels at 50 characters (#353) and real specs are longer. Every write
 
 ## Worked example: a design-system token, published, then adopted
 
-The design-system agent asks protoEngineer for a `--pl-color-accent-subtle` token and a
+The design-system agent asks the app's project agent for a `--pl-color-accent-subtle` token and a
 `subtle` Badge tone, adopted in protoAgent's console.
 
 ```yaml
