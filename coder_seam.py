@@ -1523,7 +1523,13 @@ class SwarmTask:
         if execute is None:
             raise worktree.WorktreeError("Enable Swarms on the board agent, then requeue the task.")
         try:
-            call = execute(prompt, owner=f"project_board:{fid}", review_instructions=review)
+            # The board attaches the worker files itself. Duplicating their Markdown
+            # in the reviewer JSON risks a second, different copy and malformed JSON.
+            instructions = (
+                "When files are present, summarize them briefly. The board includes their full contents. "
+                "Do not reproduce the files in summary. Escape newlines and quotes in the JSON string.\n" + review
+            )
+            call = execute(prompt, owner=f"project_board:{fid}", review_instructions=instructions)
             result = await worktree.coder_bound(call, timeout)
         except TimeoutError as exc:
             raise worktree.CoderTimeout("Swarm exceeded the task timeout") from exc
