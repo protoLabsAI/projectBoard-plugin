@@ -1,6 +1,7 @@
 """A local swarm is one ordinary board task, including verification and retry."""
 
 import asyncio
+import json
 import shutil
 
 import pytest
@@ -36,18 +37,26 @@ async def drive(board, loop, card):
 async def test_one_reviewable_delivery_and_rejection_round(board_task, monkeypatch):
     board, loop, card = board_task
 
+    contents = {"guide.md": "é" * 23000 + "\n## Requirements\n- r1: declined (example)"}
+
     async def execute(prompt, *, owner, review_instructions):
         assert owner == "project_board:" + card["id"]
         assert "## Requirements" not in prompt and "## Requirements" in review_instructions
         version = "Revised guide" if "Add examples" in prompt else "Guide"
         return dict(
-            ok=True, id="sw-123", revision=2, summary=version + "\n\n## Requirements\n- r1: done", files=["guide.md"]
+            ok=True,
+            id="sw-123",
+            revision=2,
+            summary=version + "\n\n## Requirements\n- r1: done",
+            files=["guide.md"],
+            file_contents=contents,
         )
 
     monkeypatch.setattr("graph.sdk.service", {"swarms.execute": execute}.get, raising=False)
     first = await drive(board, loop, card)
     assert first["board_state"] == "in_review"
     assert "sw-123" in first["deliverable"] and "guide.md" in first["deliverable"]
+    assert json.loads(first["deliverable"].splitlines()[2]) == contents
     assert first["requirements"][0]["status"] == "done"
     retry = board.record_verification(card["id"], approved=False, feedback="Add examples")
     revised = await drive(board, loop, retry)
@@ -92,3 +101,16 @@ async def test_swarm_timeout_uses_the_coder_timeout_contract(monkeypatch):
     monkeypatch.setattr("graph.sdk.service", {"swarms.execute": timeout}.get, raising=False)
     with pytest.raises(worktree.CoderTimeout, match="Swarm"):
         await coder_seam.SwarmTask().dispatch("task", "draft", "review", 1)
+
+
+async def test_interruption_releases_only_a_live_swarm_claim(board_task, monkeypatch):
+    board, loop, card = board_task
+
+    async def execute(*args, **kwargs):
+        return dict(ok=False, retryable=True, error="at capacity")
+
+    monkeypatch.setattr("graph.sdk.service", {"swarms.execute": execute}.get, raising=False)
+    result = await drive(board, loop, card)
+    assert (result["board_state"], result["assignee"]) == ("ready", "swarm")
+    assert not result["blocked"] and not result["deliverable"]
+    assert not await asyncio.to_thread(board.requeue_swarm, card["id"])

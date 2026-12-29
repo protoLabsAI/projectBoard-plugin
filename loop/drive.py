@@ -2172,6 +2172,10 @@ class DriveMixin(HostDiskMixin):
                 else:
                     prompt = self._build_task_prompt(feature, cwd=cwd) + work_location_capture.reporting_instructions()
                     reply = await coder_seam.dispatch_task(delegate, prompt, **kw)
+            except coder_seam.SwarmUnavailable as exc:
+                if await asyncio.to_thread(store.requeue_swarm, fid):
+                    log.info("[project_board] %s swarm deferred until next tick (%s)", fid, exc)
+                return
             except asyncio.CancelledError:
                 raise  # operator cancel / shutdown owns the edge — never a block
             except (worktree.WorktreeError, worktree.CoderTimeout) as exc:

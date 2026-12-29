@@ -57,7 +57,10 @@ for the procedure. Shell tasks require a coder.
 
 The loop applies its usual claim, concurrency, timeout and verification
 rules. The board sends the requirement ledger to the final reviewer only.
-The delivery identifies the exact run and revision. A rejected draft goes
+The delivery identifies the exact run and revision and includes the complete
+file contents as JSON for the verifier. Settings reloads keep work running.
+Shutdown and capacity refusals return the card to Ready for the next tick.
+Operator cancellation and failed checks still require attention. A rejected draft goes
 back through the normal task queue with feedback.
 
 ## Self-verification is recorded, not refused

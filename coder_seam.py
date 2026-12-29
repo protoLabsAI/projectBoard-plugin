@@ -1506,6 +1506,10 @@ async def _dispatch_coder_tapped_legacy(
             log.warning("[project_board] coder teardown failed for %s", worktree_path, exc_info=True)
 
 
+class SwarmUnavailable(Exception):
+    """The coordinator released this claim and can accept it on another tick."""
+
+
 class SwarmTask:
     """Local task executor. Never sent to the ACP or A2A adapter registry."""
 
@@ -1524,11 +1528,17 @@ class SwarmTask:
         except TimeoutError as exc:
             raise worktree.CoderTimeout("Swarm exceeded the task timeout") from exc
         if not result["ok"]:
+            if result.get("retryable"):
+                raise SwarmUnavailable(result["error"])
             raise worktree.WorktreeError(f"Swarm {result.get('id', fid)}: {result['error']}")
         # Put the receipt first so the board's final Requirements section stays last.
         receipt = f"Swarm {result['id']} (revision {result['revision']})"
         if result["files"]:
-            receipt += " — download in Swarms: " + ", ".join(result["files"])
+            contents = result.get("file_contents", {})
+            if set(contents) != set(result["files"]):
+                raise worktree.WorktreeError("Swarm delivery is missing file contents. Update Swarms.")
+            # A single JSON line keeps file text out of the board's Markdown ledger parser.
+            receipt += "\nFiles (JSON)\n" + json.dumps(contents)
         return f"{receipt}\n\n{result['summary']}"
 
 
