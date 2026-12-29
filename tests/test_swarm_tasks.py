@@ -69,3 +69,26 @@ async def test_unsuitable_or_failed_dispatch_never_delivers(board_task, monkeypa
     monkeypatch.setattr("graph.sdk.service", lambda name: None if mode == "disabled" else execute, raising=False)
     result = await drive(board, loop, card)
     assert result["blocked"] and not result["deliverable"]
+
+
+async def test_recovery_preserves_swarm_assignment_and_honors_named_delegate(board_task, monkeypatch):
+    board, loop, card = board_task
+    fid = card["id"]
+    assert await asyncio.to_thread(board.claim_task, fid, expected_assignee="swarm")
+    await loop._reconcile_orphan(fid)
+    recovered = await asyncio.to_thread(board.get_feature, fid)
+    assert (recovered["board_state"], recovered["assignee"]) == ("ready", "swarm")
+    peer = object()
+    monkeypatch.setattr(loop, "_resolve_delegate", lambda name, kind: peer if kind == "a2a" else None)
+    assert loop._resolve_task_delegate("swarm") is peer
+
+
+async def test_swarm_timeout_uses_the_coder_timeout_contract(monkeypatch):
+    from project_board import coder_seam, worktree
+
+    async def timeout(*args, **kwargs):
+        raise TimeoutError
+
+    monkeypatch.setattr("graph.sdk.service", {"swarms.execute": timeout}.get, raising=False)
+    with pytest.raises(worktree.CoderTimeout, match="Swarm"):
+        await coder_seam.SwarmTask().dispatch("task", "draft", "review", 1)

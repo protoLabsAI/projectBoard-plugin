@@ -514,7 +514,7 @@ class ReconcileMixin(WorktreeCleanup):
         # leave it be. A task on a DISPATCHABLE target whose drive died mid-flight IS
         # orphaned: requeue it for a clean re-dispatch. Dispatchable means either
         #
-        #   - a SISTER-AGENT assignee (ACP coder OR A2A agent), or
+        #   - a configured ACP or A2A delegate or the local swarm executor, or
         #   - this board's OWN agent (#311 — the `self`/`agent` aliases, or the configured
         #     coder name), which `_dispatch_self` drives through HOST.invoke.
         #
@@ -539,7 +539,7 @@ class ReconcileMixin(WorktreeCleanup):
                     log.info("[project_board] %s self task reset to ready (no live drive — re-dispatch)", fid)
             elif self._resolve_task_delegate(assignee) is not None:
                 if await self._still_orphaned_then(store, fid, store.requeue):
-                    log.info("[project_board] %s task reset to ready (sister-agent drive died — re-dispatch)", fid)
+                    log.info("[project_board] %s task reset to ready (task drive died — re-dispatch)", fid)
             else:
                 # #750: a parked task is left in_progress on purpose, but not silently forever.
                 await self._flag_task_stall(store, feature)

@@ -5067,11 +5067,11 @@ class DriveMixin(HostDiskMixin):
         return coder_seam.resolve_delegate(name, expect_type)
 
     def _resolve_task_delegate(self, assignee: str):
-        """Resolve a task assignee to its dispatchable SISTER-AGENT delegate — ACP
-        first, then A2A (#304). Review dispatch already reaches an ``a2a`` agent, but a
-        task assignee was resolved as ``acp`` only, so a named A2A sister agent fell
-        through to the human/unassigned park. Returns the Delegate (of either type) or
-        None (empty/human assignee, or a name that resolves to NEITHER type)."""
+        """Resolve configured ACP and A2A delegates first, then the local swarm executor.
+
+        Return None for human or unassigned tasks. Reconciliation uses the same
+        precedence to distinguish abandoned drives from parked tasks.
+        """
         if not assignee:
             return None
         delegate = self._resolve_delegate(assignee, "acp") or self._resolve_delegate(assignee, "a2a")
