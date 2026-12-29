@@ -1938,10 +1938,8 @@ class DriveMixin(HostDiskMixin):
                 )
             await self._note_task_park(store, cid, why)
             return "parked"
-        # A sister-agent assignee (ACP coder OR A2A agent, #304) → drive it via its
-        # native adapter. No worktree, so it owns no files (empty set: present so the
-        # done-callback's pop and the sweep's live-drive check both see it, but colliding
-        # with nothing in the hot-file guard).
+        # Delegates and local swarms occupy a drive slot. The empty file set
+        # tracks liveness without claiming files in the shared project.
         self._park_noted.pop(cid, None)  # a dispatch ends any earlier park (#750)
         self._inflight_files[cid] = set()
         task = asyncio.create_task(self._drive_task(claimed, delegate), name=f"pb-task-{cid}")
@@ -2132,15 +2130,12 @@ class DriveMixin(HostDiskMixin):
         await self._record_task_reply(store, fid, reply, "self task")
 
     async def _drive_task(self, feature: dict, delegate) -> None:
-        """Drive a ``task`` bead with a sister-agent assignee — an ACP coder OR an A2A
-        agent (#217/#304) — the task sibling of ``_drive``. No git, no PR: dispatch the
-        spec + acceptance criteria to the assignee delegate over its native adapter
-        (``coder_seam.dispatch_task`` picks acp/a2a by the delegate's type), then record
-        the reply as the deliverable (``record_delivery`` → in_review, where a human or
-        auto-verify closes it). A dispatch failure/timeout is classified like a coder
-        failure and blocks the card for triage — a task has no model ladder to climb (the
-        assignee is fixed), so the capability-escalation edge collapses to the coder path's
-        terminal block.
+        """Drive one claimed task and record its reply for board verification.
+
+        ACP and A2A use ``coder_seam.dispatch_task``. A local ``SwarmTask`` calls
+        the coordinator directly without a scratch directory. A transient
+        refusal releases the active swarm claim for a later tick. Other
+        dispatch failures and timeouts block the card for triage.
 
         An ACP assignee is handed a scratch workdir (#654) — a worktree of the card's
         project at its base branch, or a bare temp dir when the card has no resolvable
