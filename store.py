@@ -50,6 +50,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import types
 import time
@@ -4782,7 +4783,16 @@ class BeadsBoard:
         # refusing the retry because the card had already left in_progress (#399). Raising
         # leaves the card in_progress, so the same call can simply be made again.
         if text:
-            self._run("comments", "add", fid, f"{LABEL_DELIVERABLE_PREFIX} {text}")
+            comment = f"{LABEL_DELIVERABLE_PREFIX} {text}"
+            if len(comment.encode()) > 20000:
+                # Bundled files can exceed per-argument OS limits. Close before br reads on Windows.
+                with tempfile.TemporaryDirectory() as folder:
+                    path = os.path.join(folder, "delivery.txt")
+                    with open(path, "w", encoding="utf-8") as stream:
+                        stream.write(comment)
+                    self._run("comments", "add", fid, "--file", path)
+            else:
+                self._run("comments", "add", fid, comment)
         # Actor provenance (#316): stamp WHO delivered, beside the deliverable record and
         # BEFORE the in_review move — the task's assignee at delivery time, falling back to
         # the store actor when unassigned. Captured now (not read off the bead later) so a
@@ -4923,6 +4933,15 @@ class BeadsBoard:
             raise BoardError("CI fix requires an open PR on the bounced feature")
         self.comment(fid, f"CI fix requested: {text}", strict=True)
         return f
+
+    @_task_edge
+    def requeue_swarm(self, fid: str) -> bool:
+        """Release a transiently refused dispatch only while the swarm still owns the task."""
+        f = self.get_feature(fid)
+        if not f or f["board_state"] != "in_progress" or f["assignee"] != "swarm" or f.get("blocked"):
+            return False
+        self.requeue(fid)
+        return True
 
     @_task_edge
     @after_transition

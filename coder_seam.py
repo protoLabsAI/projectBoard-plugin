@@ -1506,6 +1506,48 @@ async def _dispatch_coder_tapped_legacy(
             log.warning("[project_board] coder teardown failed for %s", worktree_path, exc_info=True)
 
 
+class SwarmUnavailable(Exception):
+    """The coordinator released this claim and can accept it on another tick."""
+
+
+class SwarmTask:
+    """Local task executor. Never sent to the ACP or A2A adapter registry."""
+
+    type = "swarm"
+
+    async def dispatch(self, fid: str, prompt: str, review: str, timeout: float | None) -> str:
+        from graph import sdk
+
+        resolve = getattr(sdk, "service", None)
+        execute = resolve("swarms.execute") if resolve else None
+        if execute is None:
+            raise worktree.WorktreeError("Enable Swarms on the board agent, then requeue the task.")
+        try:
+            # The board attaches the worker files itself. Duplicating their Markdown
+            # in the reviewer JSON risks a second, different copy and malformed JSON.
+            instructions = (
+                "When files are present, summarize them briefly. The board includes their full contents. "
+                "Do not reproduce the files in summary. Escape newlines and quotes in the JSON string.\n" + review
+            )
+            call = execute(prompt, owner=f"project_board:{fid}", review_instructions=instructions)
+            result = await worktree.coder_bound(call, timeout)
+        except TimeoutError as exc:
+            raise worktree.CoderTimeout("Swarm exceeded the task timeout") from exc
+        if not result["ok"]:
+            if result.get("retryable"):
+                raise SwarmUnavailable(result["error"])
+            raise worktree.WorktreeError(f"Swarm {result.get('id', fid)}: {result['error']}")
+        # Put the receipt first so the board's final Requirements section stays last.
+        receipt = f"Swarm {result['id']} (revision {result['revision']})"
+        if result["files"]:
+            contents = result.get("file_contents", {})
+            if set(contents) != set(result["files"]):
+                raise worktree.WorktreeError("Swarm delivery is missing file contents. Update Swarms.")
+            # A single JSON line keeps file text out of the board's Markdown ledger parser.
+            receipt += "\nFiles (JSON)\n" + json.dumps(contents)
+        return f"{receipt}\n\n{result['summary']}"
+
+
 async def dispatch_task(
     delegate,
     prompt: str,

@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import sys
 
-from .prompt import LEDGER_ONLY_OPENING, STRANDED_RESUME_NOTE, is_execution_task
+from .prompt import LEDGER_ONLY_OPENING, STRANDED_RESUME_NOTE, is_execution_task, task_ledger_instructions
 
 from ._common import *  # noqa: F401,F403 — share the loop kernel namespace
 from .. import block_pages
@@ -1354,7 +1354,7 @@ class DriveMixin(HostDiskMixin):
             # async delivery (API/chat) and does NOT hold a slot.
             if candidate.get("issue_type") == LABEL_TASK:
                 outcome = await self._dispatch_task(store, candidate)
-                if outcome in ("acp", "a2a", "self"):
+                if outcome in ("acp", "a2a", "self", "swarm"):
                     selected.append(cid)
                     spawned = True
                 elif outcome == "parked":
@@ -1846,6 +1846,7 @@ class DriveMixin(HostDiskMixin):
     async def _dispatch_task(self, store, candidate: dict) -> str:
         """Claim + dispatch a ``task`` bead, branching on its assignee. Returns:
 
+        - ``"swarm"`` — a local swarm takes one normal task drive slot.
         - ``"acp"`` / ``"a2a"`` — the assignee resolves to a sister-agent delegate of
           that type (ACP coder or A2A agent, #304) → claimed and a ``_drive_task`` was
           spawned (into ``self._drives``, so it counts toward ``max_concurrent`` exactly
@@ -1937,10 +1938,8 @@ class DriveMixin(HostDiskMixin):
                 )
             await self._note_task_park(store, cid, why)
             return "parked"
-        # A sister-agent assignee (ACP coder OR A2A agent, #304) → drive it via its
-        # native adapter. No worktree, so it owns no files (empty set: present so the
-        # done-callback's pop and the sweep's live-drive check both see it, but colliding
-        # with nothing in the hot-file guard).
+        # Delegates and local swarms occupy a drive slot. The empty file set
+        # tracks liveness without claiming files in the shared project.
         self._park_noted.pop(cid, None)  # a dispatch ends any earlier park (#750)
         self._inflight_files[cid] = set()
         task = asyncio.create_task(self._drive_task(claimed, delegate), name=f"pb-task-{cid}")
@@ -2131,15 +2130,12 @@ class DriveMixin(HostDiskMixin):
         await self._record_task_reply(store, fid, reply, "self task")
 
     async def _drive_task(self, feature: dict, delegate) -> None:
-        """Drive a ``task`` bead with a sister-agent assignee — an ACP coder OR an A2A
-        agent (#217/#304) — the task sibling of ``_drive``. No git, no PR: dispatch the
-        spec + acceptance criteria to the assignee delegate over its native adapter
-        (``coder_seam.dispatch_task`` picks acp/a2a by the delegate's type), then record
-        the reply as the deliverable (``record_delivery`` → in_review, where a human or
-        auto-verify closes it). A dispatch failure/timeout is classified like a coder
-        failure and blocks the card for triage — a task has no model ladder to climb (the
-        assignee is fixed), so the capability-escalation edge collapses to the coder path's
-        terminal block.
+        """Drive one claimed task and record its reply for board verification.
+
+        ACP and A2A use ``coder_seam.dispatch_task``. A local ``SwarmTask`` calls
+        the coordinator directly without a scratch directory. A transient
+        refusal releases the active swarm claim for a later tick. Other
+        dispatch failures and timeouts block the card for triage.
 
         An ACP assignee is handed a scratch workdir (#654) — a worktree of the card's
         project at its base branch, or a bare temp dir when the card has no resolvable
@@ -2160,9 +2156,21 @@ class DriveMixin(HostDiskMixin):
             kw["cwd"] = cwd
             kw["env_passthrough"] = self.env_passthrough
         try:
-            prompt = self._build_task_prompt(feature, cwd=cwd) + work_location_capture.reporting_instructions()
             try:
-                reply = await coder_seam.dispatch_task(delegate, prompt, **kw)
+                if isinstance(delegate, coder_seam.SwarmTask):
+                    if is_execution_task(feature):
+                        raise worktree.WorktreeError("Swarms cannot run shell commands. Assign this task to a coder.")
+                    # Only the final reviewer reports the ledger. Sending it to the
+                    # authors leaks board bookkeeping into the actual deliverables.
+                    prompt = self._build_task_prompt(dict(feature, requirements=[]))
+                    reply = await delegate.dispatch(fid, prompt, task_ledger_instructions(feature), kw["timeout"])
+                else:
+                    prompt = self._build_task_prompt(feature, cwd=cwd) + work_location_capture.reporting_instructions()
+                    reply = await coder_seam.dispatch_task(delegate, prompt, **kw)
+            except coder_seam.SwarmUnavailable as exc:
+                if await asyncio.to_thread(store.requeue_swarm, fid):
+                    log.info("[project_board] %s swarm deferred until next tick (%s)", fid, exc)
+                return
             except asyncio.CancelledError:
                 raise  # operator cancel / shutdown owns the edge — never a block
             except (worktree.WorktreeError, worktree.CoderTimeout) as exc:
@@ -5058,14 +5066,18 @@ class DriveMixin(HostDiskMixin):
         return coder_seam.resolve_delegate(name, expect_type)
 
     def _resolve_task_delegate(self, assignee: str):
-        """Resolve a task assignee to its dispatchable SISTER-AGENT delegate — ACP
-        first, then A2A (#304). Review dispatch already reaches an ``a2a`` agent, but a
-        task assignee was resolved as ``acp`` only, so a named A2A sister agent fell
-        through to the human/unassigned park. Returns the Delegate (of either type) or
-        None (empty/human assignee, or a name that resolves to NEITHER type)."""
+        """Resolve configured ACP and A2A delegates first, then the local swarm executor.
+
+        Return None for human or unassigned tasks. Reconciliation uses the same
+        precedence to distinguish abandoned drives from parked tasks.
+        """
         if not assignee:
             return None
-        return self._resolve_delegate(assignee, "acp") or self._resolve_delegate(assignee, "a2a")
+        delegate = self._resolve_delegate(assignee, "acp") or self._resolve_delegate(assignee, "a2a")
+        # Explicit delegates retain priority. Reconciliation uses this same resolver.
+        if delegate is None and assignee == "swarm":
+            return coder_seam.SwarmTask()
+        return delegate
 
     async def _restore_promoted_environment(self, wt: str, feature: dict | None) -> None:
         if not wt:
