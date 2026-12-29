@@ -1506,6 +1506,32 @@ async def _dispatch_coder_tapped_legacy(
             log.warning("[project_board] coder teardown failed for %s", worktree_path, exc_info=True)
 
 
+class SwarmTask:
+    """Local task executor. Never sent to the ACP or A2A adapter registry."""
+
+    type = "swarm"
+
+    async def dispatch(self, fid: str, prompt: str, review: str, timeout: float | None) -> str:
+        from graph import sdk
+
+        resolve = getattr(sdk, "service", None)
+        execute = resolve("swarms.execute") if resolve else None
+        if execute is None:
+            raise worktree.WorktreeError("Enable Swarms on the board agent, then requeue the task.")
+        try:
+            call = execute(prompt, owner=f"project_board:{fid}", review_instructions=review)
+            result = await worktree.coder_bound(call, timeout)
+        except TimeoutError as exc:
+            raise worktree.CoderTimeout("Swarm exceeded the task timeout") from exc
+        if not result["ok"]:
+            raise worktree.WorktreeError(f"Swarm {result.get('id', fid)}: {result['error']}")
+        # Put the receipt first so the board's final Requirements section stays last.
+        receipt = f"Swarm {result['id']} (revision {result['revision']})"
+        if result["files"]:
+            receipt += " — download in Swarms: " + ", ".join(result["files"])
+        return f"{receipt}\n\n{result['summary']}"
+
+
 async def dispatch_task(
     delegate,
     prompt: str,

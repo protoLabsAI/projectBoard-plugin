@@ -135,6 +135,21 @@ def is_execution_task(feature: dict) -> bool:
     return False
 
 
+def task_ledger_instructions(feature: dict) -> str:
+    reqs = feature.get("requirements") or []
+    return (
+        "\n## Requirements ledger (address EVERY item)\n"
+        f"{_ledger_lines(reqs)}\n\n"
+        "Each item above is tracked on the board. END your deliverable with a "
+        "`## Requirements` section: ONE line per item — `- <id>: done` or "
+        "`- <id>: declined — <concrete reason>`. Declining with a real reason is a "
+        "valid closed state; an item you don't report stays open, and the verifier "
+        "is shown it as still open.\n"
+        if reqs
+        else ""
+    )
+
+
 class PromptMixin:
     def _build_task_prompt(self, feature: dict, cwd: str | None = None) -> str:
         """The ``delegate_to`` prompt for a ``task`` bead (#217): the spec + acceptance
@@ -163,18 +178,6 @@ class PromptMixin:
             else ""
         )
         criteria_block = f"\n## Acceptance criteria (definition of done)\n{criteria}\n" if criteria.strip() else ""
-        reqs = feature.get("requirements") or []
-        req_block = (
-            "\n## Requirements ledger (address EVERY item)\n"
-            f"{_ledger_lines(reqs)}\n\n"
-            "Each item above is tracked on the board. END your deliverable with a "
-            "`## Requirements` section: ONE line per item — `- <id>: done` or "
-            "`- <id>: declined — <concrete reason>`. Declining with a real reason is a "
-            "valid closed state; an item you don't report stays open, and the verifier "
-            "is shown it as still open.\n"
-            if reqs
-            else ""
-        )
         execution = is_execution_task(feature)
         shell_block = (
             "\nYou have a shell in your working directory "
@@ -197,7 +200,7 @@ class PromptMixin:
             f"## Task\n{spec}\n"
             f"{criteria_block}"
             f"{shell_block}"
-            f"{req_block}"
+            f"{task_ledger_instructions(feature)}"
         )
 
     def _has_review_feedback(self, fid: str) -> bool:

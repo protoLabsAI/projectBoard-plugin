@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import sys
 
-from .prompt import LEDGER_ONLY_OPENING, STRANDED_RESUME_NOTE, is_execution_task
+from .prompt import LEDGER_ONLY_OPENING, STRANDED_RESUME_NOTE, is_execution_task, task_ledger_instructions
 
 from ._common import *  # noqa: F401,F403 — share the loop kernel namespace
 from .. import block_pages
@@ -1354,7 +1354,7 @@ class DriveMixin(HostDiskMixin):
             # async delivery (API/chat) and does NOT hold a slot.
             if candidate.get("issue_type") == LABEL_TASK:
                 outcome = await self._dispatch_task(store, candidate)
-                if outcome in ("acp", "a2a", "self"):
+                if outcome in ("acp", "a2a", "self", "swarm"):
                     selected.append(cid)
                     spawned = True
                 elif outcome == "parked":
@@ -1846,6 +1846,7 @@ class DriveMixin(HostDiskMixin):
     async def _dispatch_task(self, store, candidate: dict) -> str:
         """Claim + dispatch a ``task`` bead, branching on its assignee. Returns:
 
+        - ``"swarm"`` — a local swarm takes one normal task drive slot.
         - ``"acp"`` / ``"a2a"`` — the assignee resolves to a sister-agent delegate of
           that type (ACP coder or A2A agent, #304) → claimed and a ``_drive_task`` was
           spawned (into ``self._drives``, so it counts toward ``max_concurrent`` exactly
@@ -2160,9 +2161,17 @@ class DriveMixin(HostDiskMixin):
             kw["cwd"] = cwd
             kw["env_passthrough"] = self.env_passthrough
         try:
-            prompt = self._build_task_prompt(feature, cwd=cwd) + work_location_capture.reporting_instructions()
             try:
-                reply = await coder_seam.dispatch_task(delegate, prompt, **kw)
+                if isinstance(delegate, coder_seam.SwarmTask):
+                    if is_execution_task(feature):
+                        raise worktree.WorktreeError("Swarms cannot run shell commands. Assign this task to a coder.")
+                    # Only the final reviewer reports the ledger. Sending it to the
+                    # authors leaks board bookkeeping into the actual deliverables.
+                    prompt = self._build_task_prompt(dict(feature, requirements=[]))
+                    reply = await delegate.dispatch(fid, prompt, task_ledger_instructions(feature), kw["timeout"])
+                else:
+                    prompt = self._build_task_prompt(feature, cwd=cwd) + work_location_capture.reporting_instructions()
+                    reply = await coder_seam.dispatch_task(delegate, prompt, **kw)
             except asyncio.CancelledError:
                 raise  # operator cancel / shutdown owns the edge — never a block
             except (worktree.WorktreeError, worktree.CoderTimeout) as exc:
@@ -5065,7 +5074,11 @@ class DriveMixin(HostDiskMixin):
         None (empty/human assignee, or a name that resolves to NEITHER type)."""
         if not assignee:
             return None
-        return self._resolve_delegate(assignee, "acp") or self._resolve_delegate(assignee, "a2a")
+        delegate = self._resolve_delegate(assignee, "acp") or self._resolve_delegate(assignee, "a2a")
+        # Explicit delegates retain priority. Reconciliation uses this same resolver.
+        if delegate is None and assignee == "swarm":
+            return coder_seam.SwarmTask()
+        return delegate
 
     async def _restore_promoted_environment(self, wt: str, feature: dict | None) -> None:
         if not wt:

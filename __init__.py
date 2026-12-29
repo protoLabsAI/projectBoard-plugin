@@ -1039,7 +1039,8 @@ def _board_tools(cfg: dict, registry=None):
         dedup refusals, `force` and `idempotency_key` behave as on board_create_feature.
         Execution tasks (evals, live checks, release verification: anything that runs commands)
         go to a coder: pass `execute=true` and leave `assignee` empty; never assign one to yourself.
-        Writing-only tasks (a doc, a decision) may be self-assigned."""
+        Writing-only tasks (a doc, a decision) may be self-assigned. With Swarms enabled,
+        use assignee="swarm" for a parallel draft and combined review on one task."""
         try:
             project = _strip_wrapping_quotes(project)
             store = get_store(**_store_kw_for(project))

@@ -48,6 +48,18 @@ HTTP API) / `record_verification` (the store) close an approved task with an aud
 one Done edge. A rejection instead records the feedback as a comment (the re-dispatch
 prompt leads with it) and requeues the bead to `ready` for another pass.
 
+## Assign a task to a swarm
+
+With the Swarms plugin enabled on this board's agent, set the task's
+`assignee` to `swarm`. A configured delegate with that name takes precedence.
+See [Start and steer a swarm](https://github.com/protoLabsAI/protoAgent/blob/main/docs/guides/swarms.md#use-one-board-task)
+for the procedure. Shell tasks require a coder.
+
+The loop applies its usual claim, concurrency, timeout and verification
+rules. The board sends the requirement ledger to the final reviewer only.
+The delivery identifies the exact run and revision. A rejected draft goes
+back through the normal task queue with feedback.
+
 ## Self-verification is recorded, not refused
 
 On approval the store compares **who verified** (`by`) against **who delivered** (the
